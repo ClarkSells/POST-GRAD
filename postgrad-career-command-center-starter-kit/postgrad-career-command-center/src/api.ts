@@ -7,6 +7,7 @@ import type {
   EntityPayload,
   HealthCheck,
   Interaction,
+  RoleTarget,
   SettingsSnapshot,
   Task
 } from "./types";
@@ -42,6 +43,8 @@ const previewCompanies: Company[] = [
     fit_score: 92,
     next_action: "Add two Dallas industrial contacts.",
     notes: "High-priority platform with broad Dallas CRE exposure.",
+    source_group: "Big National CRE Brokerages / Investment Sales",
+    source_note: "Browser preview seed from canvas-derived target universe.",
     contactsCount: 1,
     applicationsCount: 1,
     openTasksCount: 1,
@@ -61,10 +64,33 @@ const previewCompanies: Company[] = [
     fit_score: 91,
     next_action: "Follow up on capital markets analyst process.",
     notes: "Strong fit for finance-heavy CRE analyst roles.",
+    source_group: "Big National CRE Brokerages / Investment Sales",
+    source_note: "Browser preview seed from canvas-derived target universe.",
     contactsCount: 1,
     applicationsCount: 1,
     openTasksCount: 1,
     interactionsCount: 0
+  },
+  {
+    id: "preview_hillwood",
+    name: "Hillwood",
+    category: "Development",
+    priority: "A",
+    city_focus: "DFW",
+    role_lanes: "Development; Industrial; Land",
+    website: "https://www.hillwood.com",
+    careers_url: "",
+    linkedin_url: "",
+    status: "Interviewing",
+    fit_score: 89,
+    next_action: "Prep AllianceTexas phone screen talking points.",
+    notes: "DFW development target with strong industrial story value.",
+    source_group: "Development Companies; Industrial Owners / REITs / Operators",
+    source_note: "Browser preview seed from canvas-derived target universe.",
+    contactsCount: 0,
+    applicationsCount: 1,
+    openTasksCount: 1,
+    interactionsCount: 1
   }
 ];
 
@@ -143,6 +169,24 @@ const previewApplications: Application[] = [
     notes: "Needs referral before applying.",
     openTasksCount: 1,
     interactionsCount: 1
+  },
+  {
+    id: "preview_app_hillwood",
+    company_id: "preview_hillwood",
+    companyName: "Hillwood",
+    role_title: "Development Analyst",
+    location: "Fort Worth, TX",
+    role_lane: "Development / Industrial",
+    application_url: "",
+    status: "Phone Screen",
+    date_applied: dateOffset(-4),
+    next_follow_up_date: dateOffset(0),
+    referral_contact_id: null,
+    referralContactName: "",
+    probability_score: 64,
+    notes: "Preview process that gives Mission Control interview-stage pressure.",
+    openTasksCount: 1,
+    interactionsCount: 1
   }
 ];
 
@@ -180,6 +224,23 @@ const previewTasks: Task[] = [
     completed_at: null,
     source: "preview",
     notes: "Keep the process warm."
+  },
+  {
+    id: "preview_task_hillwood",
+    title: "Prep Hillwood phone screen talking points",
+    task_type: "Interview Prep",
+    due_date: dateOffset(0),
+    priority: "Critical",
+    status: "Open",
+    linked_company_id: "preview_hillwood",
+    linked_contact_id: null,
+    linked_application_id: "preview_app_hillwood",
+    linkedCompanyName: "Hillwood",
+    linkedContactName: "",
+    linkedApplicationTitle: "Development Analyst",
+    completed_at: null,
+    source: "preview",
+    notes: "Use AllianceTexas and industrial development thesis as the anchor."
   }
 ];
 
@@ -198,6 +259,66 @@ const previewInteractions: Interaction[] = [
     next_step: "Ask for referral guidance.",
     follow_up_date: dateOffset(-1),
     created_at: nowIso()
+  },
+  {
+    id: "preview_interaction_hillwood",
+    contact_id: null,
+    company_id: "preview_hillwood",
+    application_id: "preview_app_hillwood",
+    contactName: "",
+    companyName: "Hillwood",
+    applicationTitle: "Development Analyst",
+    interaction_type: "Call",
+    date: dateOffset(-1),
+    summary: "Recruiting screen scheduled around DFW industrial development interest.",
+    next_step: "Prepare three concise market talking points.",
+    follow_up_date: dateOffset(0),
+    created_at: nowIso()
+  }
+];
+
+const previewRoleTargets: RoleTarget[] = [
+  {
+    id: "preview_role_industrial",
+    title: "Industrial Investment Sales",
+    lane: "Big National CRE Brokerages / Investment Sales",
+    priority: "A",
+    status: "Target",
+    target_company_id: "preview_cbre",
+    targetCompanyName: "CBRE",
+    notes: "Primary brokerage lane for analyst and junior broker paths.",
+    source_group: "Best Fit Role Targets Inside Firms",
+    source_note: "Browser preview seed from canvas-derived target universe.",
+    created_at: nowIso(),
+    updated_at: nowIso()
+  },
+  {
+    id: "preview_role_capital_markets",
+    title: "Capital Markets Analyst",
+    lane: "Capital Markets / Debt / Mortgage Banking",
+    priority: "A",
+    status: "Target",
+    target_company_id: "preview_jll",
+    targetCompanyName: "JLL",
+    notes: "Finance-heavy lane for debt, equity, and investment sales platforms.",
+    source_group: "Best Fit Role Targets Inside Firms",
+    source_note: "Browser preview seed from canvas-derived target universe.",
+    created_at: nowIso(),
+    updated_at: nowIso()
+  },
+  {
+    id: "preview_role_research",
+    title: "Research Analyst",
+    lane: "CRE Tech / Data / Research / Analytics",
+    priority: "A",
+    status: "Researching",
+    target_company_id: null,
+    targetCompanyName: "",
+    notes: "MIS plus CRE research path for data and analytics employers.",
+    source_group: "Best Fit Role Targets Inside Firms",
+    source_note: "Browser preview seed from canvas-derived target universe.",
+    created_at: nowIso(),
+    updated_at: nowIso()
   }
 ];
 
@@ -267,6 +388,7 @@ function buildPreviewSummary(): DashboardSummary {
 function previewSnapshot(): AppDataSnapshot {
   return {
     companies: previewCompanies,
+    roleTargets: previewRoleTargets,
     contacts: previewContacts,
     applications: previewApplications,
     tasks: previewTasks,
@@ -278,6 +400,13 @@ function previewSnapshot(): AppDataSnapshot {
         target_lane: "Industrial Investment Sales",
         file_path: "",
         notes: "Draft resume target for brokerage analyst roles."
+      },
+      {
+        id: "preview_resume_capital_markets",
+        name: "Capital Markets Analyst Resume",
+        target_lane: "Capital Markets / Debt",
+        file_path: "",
+        notes: "Preview variant for capital markets interviews."
       }
     ],
     interviewStories: [
@@ -290,6 +419,16 @@ function previewSnapshot(): AppDataSnapshot {
         action: "Structured company, property, and owner notes into a decision-ready summary.",
         result: "Built a reusable proof point for brokerage interviews.",
         best_used_for: "Why CRE / analyst execution / ownership research"
+      },
+      {
+        id: "preview_story_system",
+        title: "Built a local CRE recruiting command center",
+        skill_shown: "Systems thinking and execution",
+        situation: "The job search needed more discipline than spreadsheets could provide.",
+        task: "Connect firms, people, applications, and follow-ups.",
+        action: "Designed a local SQLite-backed command center.",
+        result: "Turned scattered activity into a repeatable operating system.",
+        best_used_for: "Systems builder / CRE tech / analyst discipline"
       }
     ],
     weeklyPlan: {
@@ -324,7 +463,8 @@ const browserPreviewApi: PostgradApi = {
         companyCount: previewCompanies.length,
         contactCount: previewContacts.length,
         applicationCount: previewApplications.length,
-        taskCount: previewTasks.length
+        taskCount: previewTasks.length,
+        roleTargetCount: previewRoleTargets.length
       };
     }
   },
@@ -359,6 +499,39 @@ const browserPreviewApi: PostgradApi = {
     },
     async delete(id) {
       previewCompanies.splice(previewCompanies.findIndex((company) => company.id === id), 1);
+      return { ok: true };
+    }
+  },
+  roleTargets: {
+    async list() {
+      return previewRoleTargets;
+    },
+    async create(payload) {
+      const company = previewCompanies.find((item) => item.id === payload.target_company_id);
+      const roleTarget = {
+        id: idFor("role"),
+        title: "",
+        lane: "",
+        priority: "B",
+        status: "Target",
+        target_company_id: null,
+        targetCompanyName: company?.name ?? "",
+        notes: "",
+        source_group: "",
+        source_note: "",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+        ...payload
+      } as RoleTarget;
+      previewRoleTargets.push(roleTarget);
+      return roleTarget;
+    },
+    async update(id, payload) {
+      const company = previewCompanies.find((item) => item.id === payload.target_company_id);
+      return upsert(previewRoleTargets, id, { ...payload, targetCompanyName: company?.name ?? "" });
+    },
+    async delete(id) {
+      previewRoleTargets.splice(previewRoleTargets.findIndex((roleTarget) => roleTarget.id === id), 1);
       return { ok: true };
     }
   },

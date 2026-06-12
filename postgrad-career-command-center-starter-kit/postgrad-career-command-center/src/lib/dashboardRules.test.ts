@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareCommandItems, dueRank, getDueTone, nextTouchLabel, priorityRank } from "./dashboardRules";
+import { compareCommandItems, dueRank, getDueTone, isDueOnOrBefore, isOpenPipelineStatus, nextTouchLabel, priorityRank } from "./dashboardRules";
 
 describe("dashboard rules", () => {
   it("classifies due dates against today", () => {
@@ -37,5 +37,20 @@ describe("dashboard rules", () => {
     expect(nextTouchLabel("2026-06-10", "2026-06-11")).toBe("Stale");
     expect(nextTouchLabel("2026-06-11", "2026-06-11")).toBe("Touch today");
     expect(nextTouchLabel(null, "2026-06-11")).toBe("No next touch");
+  });
+
+  it("identifies due-now work for command-center counts", () => {
+    expect(isDueOnOrBefore("2026-06-10", "2026-06-11")).toBe(true);
+    expect(isDueOnOrBefore("2026-06-11", "2026-06-11")).toBe(true);
+    expect(isDueOnOrBefore("2026-06-12", "2026-06-11")).toBe(false);
+    expect(isDueOnOrBefore(null, "2026-06-11")).toBe(false);
+  });
+
+  it("keeps active pipeline counts separate from closed outcomes", () => {
+    expect(isOpenPipelineStatus("Saved")).toBe(true);
+    expect(isOpenPipelineStatus("Phone Screen")).toBe(true);
+    expect(isOpenPipelineStatus("Offer")).toBe(false);
+    expect(isOpenPipelineStatus("Rejected")).toBe(false);
+    expect(isOpenPipelineStatus("Paused")).toBe(false);
   });
 });

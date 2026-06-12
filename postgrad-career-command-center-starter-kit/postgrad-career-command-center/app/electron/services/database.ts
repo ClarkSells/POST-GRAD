@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import initSqlJs from "sql.js";
+import { canvasSeedCompanies, canvasSeedRoleTargets } from "./seedTargets.js";
 
 type SqlDatabase = {
   exec: (sql: string) => Array<{ columns: string[]; values: unknown[][] }>;
@@ -37,10 +38,20 @@ type CompanyRow = {
   fit_score: number;
   next_action: string;
   notes: string;
+  source_group: string;
+  source_note: string;
   contactsCount: number;
   applicationsCount: number;
   openTasksCount: number;
   interactionsCount: number;
+};
+
+type CompanyInput = Omit<
+  CompanyRow,
+  "contactsCount" | "applicationsCount" | "openTasksCount" | "interactionsCount" | "source_group" | "source_note"
+> & {
+  source_group?: string;
+  source_note?: string;
 };
 
 type ContactRow = {
@@ -115,6 +126,21 @@ type InteractionRow = {
   created_at: string;
 };
 
+type RoleTargetRow = {
+  id: string;
+  title: string;
+  lane: string;
+  priority: string;
+  status: string;
+  target_company_id: string | null;
+  targetCompanyName: string;
+  notes: string;
+  source_group: string;
+  source_note: string;
+  created_at: string;
+  updated_at: string;
+};
+
 type DashboardSummary = {
   generatedAt: string;
   databasePath: string;
@@ -184,6 +210,8 @@ CREATE TABLE IF NOT EXISTS companies (
   fit_score INTEGER DEFAULT 0,
   next_action TEXT,
   notes TEXT,
+  source_group TEXT,
+  source_note TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -263,6 +291,22 @@ CREATE TABLE IF NOT EXISTS interactions (
   FOREIGN KEY (application_id) REFERENCES applications(id)
 );
 
+CREATE TABLE IF NOT EXISTS role_targets (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  normalized_title TEXT NOT NULL UNIQUE,
+  lane TEXT NOT NULL,
+  priority TEXT NOT NULL DEFAULT 'B',
+  status TEXT NOT NULL DEFAULT 'Target',
+  target_company_id TEXT,
+  notes TEXT,
+  source_group TEXT,
+  source_note TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (target_company_id) REFERENCES companies(id)
+);
+
 CREATE TABLE IF NOT EXISTS resume_versions (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -322,6 +366,9 @@ CREATE INDEX IF NOT EXISTS idx_tasks_due_date ON tasks(due_date);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_interactions_contact ON interactions(contact_id);
 CREATE INDEX IF NOT EXISTS idx_interactions_company ON interactions(company_id);
+CREATE INDEX IF NOT EXISTS idx_role_targets_priority ON role_targets(priority);
+CREATE INDEX IF NOT EXISTS idx_role_targets_status ON role_targets(status);
+CREATE INDEX IF NOT EXISTS idx_role_targets_company ON role_targets(target_company_id);
 `;
 
 function todayIso() {
@@ -346,6 +393,10 @@ function normalizeName(name: string) {
     .replace(/\b(inc|llc|lp|l p|corporation|corp|company|co|group|the)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function normalizeTitle(title: string) {
+  return normalizeName(title);
 }
 
 function createId(prefix: string) {
@@ -438,7 +489,9 @@ async function ensureDatabase() {
   }
 
   database.exec(schemaSql);
+  migrateExistingDatabase(database);
   seedIfEmpty(database);
+  seedCanvasTargetUniverse(database);
   seedSupportTablesIfEmpty(database);
   saveDatabase();
   return database;
@@ -476,14 +529,28 @@ function run(db: SqlDatabase, sql: string, params: unknown[] = []) {
   db.run(sql, params.map(normalizeParam));
 }
 
-function insertCompany(db: SqlDatabase, company: Omit<CompanyRow, "contactsCount" | "applicationsCount" | "openTasksCount" | "interactionsCount">) {
+function columnExists(db: SqlDatabase, table: string, column: string) {
+  return selectRows<{ name: string }>(db, `PRAGMA table_info(${table})`).some((row) => row.name === column);
+}
+
+function migrateExistingDatabase(db: SqlDatabase) {
+  if (!columnExists(db, "companies", "source_group")) {
+    run(db, "ALTER TABLE companies ADD COLUMN source_group TEXT");
+  }
+  if (!columnExists(db, "companies", "source_note")) {
+    run(db, "ALTER TABLE companies ADD COLUMN source_note TEXT");
+  }
+}
+
+function insertCompany(db: SqlDatabase, company: CompanyInput) {
   run(
     db,
     `INSERT INTO companies (
       id, name, normalized_name, category, priority, city_focus, role_lanes,
       website, careers_url, linkedin_url, status, fit_score, next_action, notes,
+      source_group, source_note,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       company.id,
       company.name,
@@ -499,6 +566,8 @@ function insertCompany(db: SqlDatabase, company: Omit<CompanyRow, "contactsCount
       company.fit_score,
       company.next_action,
       company.notes,
+      company.source_group ?? "",
+      company.source_note ?? "",
       nowIso(),
       nowIso()
     ]
@@ -511,7 +580,7 @@ function seedIfEmpty(db: SqlDatabase) {
     return;
   }
 
-  const companies: Array<Omit<CompanyRow, "contactsCount" | "applicationsCount" | "openTasksCount" | "interactionsCount">> = [
+  const companies: CompanyInput[] = [
     {
       id: "comp_strive",
       name: "STRIVE Real Estate Group",
@@ -928,6 +997,222 @@ function seedSupportTablesIfEmpty(db: SqlDatabase) {
       run(db, "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)", [key, value, nowIso()]);
     }
   }
+
+  seedDemoVisibilityRecords(db);
+}
+
+function rowExists(db: SqlDatabase, table: string, id: string) {
+  return selectValue(db, `SELECT COUNT(*) AS count FROM ${table} WHERE id = ?`, [id]) > 0;
+}
+
+function seedCanvasTargetUniverse(db: SqlDatabase) {
+  for (const seed of canvasSeedCompanies) {
+    const existing = selectOne<{ id: string; source_group: string | null; source_note: string | null }>(
+      db,
+      "SELECT id, source_group, source_note FROM companies WHERE normalized_name = ?",
+      [normalizeName(seed.name)]
+    );
+
+    if (!existing) {
+      insertCompany(db, {
+        ...seed,
+        website: "",
+        careers_url: "",
+        linkedin_url: ""
+      });
+      continue;
+    }
+
+    if (!existing.source_group && !existing.source_note) {
+      run(
+        db,
+        "UPDATE companies SET source_group = ?, source_note = ?, updated_at = ? WHERE id = ?",
+        [seed.source_group, seed.source_note, nowIso(), existing.id]
+      );
+    }
+  }
+
+  for (const seed of canvasSeedRoleTargets) {
+    const existing = selectOne<{ id: string }>(db, "SELECT id FROM role_targets WHERE normalized_title = ?", [normalizeTitle(seed.title)]);
+    if (existing) {
+      continue;
+    }
+    run(
+      db,
+      `INSERT INTO role_targets (
+        id, title, normalized_title, lane, priority, status, target_company_id,
+        notes, source_group, source_note, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        seed.id,
+        seed.title,
+        normalizeTitle(seed.title),
+        seed.lane,
+        seed.priority,
+        seed.status,
+        seed.target_company_id,
+        seed.notes,
+        seed.source_group,
+        seed.source_note,
+        nowIso(),
+        nowIso()
+      ]
+    );
+  }
+}
+
+function seedDemoVisibilityRecords(db: SqlDatabase) {
+  const hasCompany = (id: string) => rowExists(db, "companies", id);
+
+  if (hasCompany("comp_hillwood") && !rowExists(db, "applications", "app_hillwood_dev")) {
+    run(
+      db,
+      `INSERT INTO applications (
+        id, company_id, role_title, location, role_lane, application_url, status,
+        date_applied, next_follow_up_date, referral_contact_id,
+        probability_score, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        "app_hillwood_dev",
+        "comp_hillwood",
+        "Development Analyst",
+        "Fort Worth, TX",
+        "Development / Industrial",
+        "",
+        "Phone Screen",
+        dateOffset(-4),
+        todayIso(),
+        null,
+        64,
+        "Demo process that gives Mission Control an interview-stage signal.",
+        nowIso(),
+        nowIso()
+      ]
+    );
+  }
+
+  if (hasCompany("comp_crow") && !rowExists(db, "contacts", "con_crow_investments")) {
+    run(
+      db,
+      `INSERT INTO contacts (
+        id, company_id, name, title, email, phone, linkedin_url, relationship_type,
+        warmth_score, referral_potential, last_touch_date, next_touch_date, notes,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        "con_crow_investments",
+        "comp_crow",
+        "Dallas Investment Contact",
+        "Investment Team",
+        "",
+        "",
+        "",
+        "Cold Outreach",
+        2,
+        4,
+        dateOffset(-6),
+        dateOffset(1),
+        "Demo relationship target for a Dallas investment manager path.",
+        nowIso(),
+        nowIso()
+      ]
+    );
+  }
+
+  const demoTasks = [
+    {
+      row: ["task_hillwood_screen", "Prep Hillwood phone screen talking points", "Interview Prep", todayIso(), "Critical", "Open", "comp_hillwood", null, "app_hillwood_dev", null, "seed_upgrade", "Use AllianceTexas and industrial development thesis as the anchor."],
+      canInsert: rowExists(db, "companies", "comp_hillwood") && rowExists(db, "applications", "app_hillwood_dev")
+    },
+    {
+      row: ["task_crow_story", "Polish Crow Holdings acquisition story", "Proof Bank", dateOffset(1), "High", "Open", "comp_crow", "con_crow_investments", null, null, "seed_upgrade", "Tie finance, MIS, and CRE research into one tight answer."],
+      canInsert: rowExists(db, "companies", "comp_crow") && rowExists(db, "contacts", "con_crow_investments")
+    },
+    {
+      row: ["task_weekly_export_review", "Review weekly Obsidian export preview", "Weekly Review", dateOffset(3), "Medium", "Open", null, null, null, null, "seed_upgrade", "Use export preview as the demo handoff to Obsidian."],
+      canInsert: true
+    }
+  ];
+
+  for (const { row: task, canInsert } of demoTasks) {
+    if (!canInsert) {
+      continue;
+    }
+    if (!rowExists(db, "tasks", String(task[0]))) {
+      run(
+        db,
+        `INSERT INTO tasks (
+          id, title, task_type, due_date, priority, status,
+          linked_company_id, linked_contact_id, linked_application_id,
+          completed_at, source, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [...task, nowIso(), nowIso()]
+      );
+    }
+  }
+
+  if (hasCompany("comp_hillwood") && !rowExists(db, "interactions", "int_hillwood_screen")) {
+    run(
+      db,
+      `INSERT INTO interactions (
+        id, contact_id, company_id, application_id, interaction_type,
+        date, summary, next_step, follow_up_date, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        "int_hillwood_screen",
+        null,
+        "comp_hillwood",
+        "app_hillwood_dev",
+        "Call",
+        dateOffset(-1),
+        "Recruiting screen scheduled around DFW industrial development interest.",
+        "Prepare three concise market talking points.",
+        todayIso(),
+        nowIso()
+      ]
+    );
+  }
+
+  if (!rowExists(db, "resume_versions", "resume_capital_markets")) {
+    run(
+      db,
+      `INSERT INTO resume_versions (id, name, target_lane, file_path, notes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        "resume_capital_markets",
+        "Capital Markets Analyst Resume",
+        "Capital Markets / Debt",
+        "",
+        "Demo resume variant for debt, investment sales, and analyst interviews.",
+        nowIso(),
+        nowIso()
+      ]
+    );
+  }
+
+  if (!rowExists(db, "interview_stories", "story_cre_database")) {
+    run(
+      db,
+      `INSERT INTO interview_stories (
+        id, title, skill_shown, situation, task, action, result, best_used_for,
+        linked_company_id, linked_application_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        "story_cre_database",
+        "Built a local CRE recruiting command center",
+        "Systems thinking and execution",
+        "The job search needed more discipline than spreadsheets could provide.",
+        "Create a local-first workflow that connects firms, people, applications, and follow-ups.",
+        "Designed a SQLite-backed desktop command center with dashboard pressure signals.",
+        "Turned scattered activity into a repeatable operating system for CRE recruiting.",
+        "Systems builder, analyst discipline, why CRE tech",
+        "comp_costar",
+        null,
+        nowIso(),
+        nowIso()
+      ]
+    );
+  }
 }
 
 const companySelect = `
@@ -945,6 +1230,8 @@ const companySelect = `
     COALESCE(companies.fit_score, 0) AS fit_score,
     COALESCE(companies.next_action, '') AS next_action,
     COALESCE(companies.notes, '') AS notes,
+    COALESCE(companies.source_group, '') AS source_group,
+    COALESCE(companies.source_note, '') AS source_note,
     (SELECT COUNT(*) FROM contacts WHERE contacts.company_id = companies.id) AS contactsCount,
     (SELECT COUNT(*) FROM applications WHERE applications.company_id = companies.id) AS applicationsCount,
     (SELECT COUNT(*) FROM tasks WHERE tasks.linked_company_id = companies.id AND tasks.status = 'Open') AS openTasksCount,
@@ -993,7 +1280,9 @@ export async function createCompany(payload: EntityPayload) {
     status: readText(payload, "status", "Not Researched"),
     fit_score: readInteger(payload, "fit_score", 0, 0, 100),
     next_action: readText(payload, "next_action", ""),
-    notes: readText(payload, "notes", "")
+    notes: readText(payload, "notes", ""),
+    source_group: readText(payload, "source_group", ""),
+    source_note: readText(payload, "source_note", "")
   };
   insertCompany(db, company);
   saveDatabase();
@@ -1019,6 +1308,8 @@ export async function updateCompany(id: string, payload: EntityPayload) {
       fit_score = ?,
       next_action = ?,
       notes = ?,
+      source_group = ?,
+      source_note = ?,
       updated_at = ?
     WHERE id = ?`,
     [
@@ -1035,6 +1326,8 @@ export async function updateCompany(id: string, payload: EntityPayload) {
       readInteger(payload, "fit_score", 0, 0, 100),
       readText(payload, "next_action", ""),
       readText(payload, "notes", ""),
+      readText(payload, "source_group", ""),
+      readText(payload, "source_note", ""),
       nowIso(),
       id
     ]
@@ -1048,12 +1341,129 @@ export async function deleteCompany(id: string) {
   const linkedCount =
     selectValue(db, "SELECT COUNT(*) AS count FROM contacts WHERE company_id = ?", [id]) +
     selectValue(db, "SELECT COUNT(*) AS count FROM applications WHERE company_id = ?", [id]) +
+    selectValue(db, "SELECT COUNT(*) AS count FROM role_targets WHERE target_company_id = ?", [id]) +
     selectValue(db, "SELECT COUNT(*) AS count FROM tasks WHERE linked_company_id = ?", [id]) +
     selectValue(db, "SELECT COUNT(*) AS count FROM interactions WHERE company_id = ?", [id]);
   if (linkedCount > 0) {
-    throw new Error("Company has linked contacts, applications, tasks, or interactions. Remove or reassign links first.");
+    throw new Error("Company has linked contacts, applications, role targets, tasks, or interactions. Remove or reassign links first.");
   }
   run(db, "DELETE FROM companies WHERE id = ?", [id]);
+  saveDatabase();
+  return { ok: true as const };
+}
+
+function roleTargetSelect() {
+  return `
+    SELECT
+      role_targets.id,
+      role_targets.title,
+      role_targets.lane,
+      role_targets.priority,
+      role_targets.status,
+      role_targets.target_company_id,
+      COALESCE(companies.name, '') AS targetCompanyName,
+      COALESCE(role_targets.notes, '') AS notes,
+      COALESCE(role_targets.source_group, '') AS source_group,
+      COALESCE(role_targets.source_note, '') AS source_note,
+      role_targets.created_at,
+      role_targets.updated_at
+    FROM role_targets
+    LEFT JOIN companies ON companies.id = role_targets.target_company_id`;
+}
+
+function roleTargetOrderSql() {
+  return `
+    ORDER BY
+      CASE role_targets.priority WHEN 'A' THEN 0 WHEN 'B' THEN 1 WHEN 'C' THEN 2 ELSE 3 END,
+      CASE role_targets.status WHEN 'Target' THEN 0 WHEN 'Researching' THEN 1 WHEN 'Applied' THEN 2 WHEN 'Paused' THEN 3 ELSE 4 END,
+      role_targets.title ASC`;
+}
+
+function getRoleTargetById(db: SqlDatabase, id: string) {
+  const roleTarget = selectOne<RoleTargetRow>(db, `${roleTargetSelect()} WHERE role_targets.id = ?`, [id]);
+  if (!roleTarget) {
+    throw new Error("Role target was not found.");
+  }
+  return roleTarget;
+}
+
+export async function listRoleTargets() {
+  const db = await ensureDatabase();
+  return selectRows<RoleTargetRow>(db, `${roleTargetSelect()} ${roleTargetOrderSql()}`);
+}
+
+export async function createRoleTarget(payload: EntityPayload) {
+  const db = await ensureDatabase();
+  const companyId = readOptionalText(payload, "target_company_id");
+  assertKnownId(db, "companies", companyId, "Company");
+  const title = requireText(payload, "title", "Role target title");
+  const id = createId("role");
+  run(
+    db,
+    `INSERT INTO role_targets (
+      id, title, normalized_title, lane, priority, status, target_company_id,
+      notes, source_group, source_note, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      title,
+      normalizeTitle(title),
+      readText(payload, "lane", "CRE"),
+      readText(payload, "priority", "B"),
+      readText(payload, "status", "Target"),
+      companyId,
+      readText(payload, "notes", ""),
+      readText(payload, "source_group", ""),
+      readText(payload, "source_note", ""),
+      nowIso(),
+      nowIso()
+    ]
+  );
+  saveDatabase();
+  return getRoleTargetById(db, id);
+}
+
+export async function updateRoleTarget(id: string, payload: EntityPayload) {
+  const db = await ensureDatabase();
+  getRoleTargetById(db, id);
+  const companyId = readOptionalText(payload, "target_company_id");
+  const title = requireText(payload, "title", "Role target title");
+  assertKnownId(db, "companies", companyId, "Company");
+  run(
+    db,
+    `UPDATE role_targets SET
+      title = ?,
+      normalized_title = ?,
+      lane = ?,
+      priority = ?,
+      status = ?,
+      target_company_id = ?,
+      notes = ?,
+      source_group = ?,
+      source_note = ?,
+      updated_at = ?
+    WHERE id = ?`,
+    [
+      title,
+      normalizeTitle(title),
+      readText(payload, "lane", "CRE"),
+      readText(payload, "priority", "B"),
+      readText(payload, "status", "Target"),
+      companyId,
+      readText(payload, "notes", ""),
+      readText(payload, "source_group", ""),
+      readText(payload, "source_note", ""),
+      nowIso(),
+      id
+    ]
+  );
+  saveDatabase();
+  return getRoleTargetById(db, id);
+}
+
+export async function deleteRoleTarget(id: string) {
+  const db = await ensureDatabase();
+  run(db, "DELETE FROM role_targets WHERE id = ?", [id]);
   saveDatabase();
   return { ok: true as const };
 }
@@ -1711,14 +2121,16 @@ export async function getDatabaseHealth() {
     companyCount: selectValue(db, "SELECT COUNT(*) AS count FROM companies"),
     contactCount: selectValue(db, "SELECT COUNT(*) AS count FROM contacts"),
     applicationCount: selectValue(db, "SELECT COUNT(*) AS count FROM applications"),
-    taskCount: selectValue(db, "SELECT COUNT(*) AS count FROM tasks")
+    taskCount: selectValue(db, "SELECT COUNT(*) AS count FROM tasks"),
+    roleTargetCount: selectValue(db, "SELECT COUNT(*) AS count FROM role_targets")
   };
 }
 
 export async function getDataSnapshot() {
-  const [companies, contacts, applications, tasks, interactions, resumeVersions, interviewStories, weeklyPlan, settings] =
+  const [companies, roleTargets, contacts, applications, tasks, interactions, resumeVersions, interviewStories, weeklyPlan, settings] =
     await Promise.all([
       listCompanies(),
+      listRoleTargets(),
       listContacts(),
       listApplications(),
       listTasks(),
@@ -1730,6 +2142,7 @@ export async function getDataSnapshot() {
     ]);
   return {
     companies,
+    roleTargets,
     contacts,
     applications,
     tasks,

@@ -16,6 +16,12 @@ const api = {
     update: (id, payload) => ipcRenderer.invoke("companies:update", id, payload),
     delete: (id) => ipcRenderer.invoke("companies:delete", id)
   },
+  roleTargets: {
+    list: () => ipcRenderer.invoke("role-targets:list"),
+    create: (payload) => ipcRenderer.invoke("role-targets:create", payload),
+    update: (id, payload) => ipcRenderer.invoke("role-targets:update", id, payload),
+    delete: (id) => ipcRenderer.invoke("role-targets:delete", id)
+  },
   contacts: {
     list: () => ipcRenderer.invoke("contacts:list"),
     create: (payload) => ipcRenderer.invoke("contacts:create", payload),

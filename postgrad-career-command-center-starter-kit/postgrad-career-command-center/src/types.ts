@@ -1,6 +1,7 @@
 export type PageKey =
   | "mission"
   | "companies"
+  | "roleTargets"
   | "applications"
   | "contacts"
   | "followups"
@@ -9,7 +10,7 @@ export type PageKey =
   | "exports"
   | "settings";
 
-export type EntityKind = "company" | "contact" | "application" | "task" | "interaction";
+export type EntityKind = "company" | "roleTarget" | "contact" | "application" | "task" | "interaction";
 
 export type Company = {
   id: string;
@@ -25,10 +26,27 @@ export type Company = {
   fit_score: number;
   next_action: string;
   notes: string;
+  source_group: string;
+  source_note: string;
   contactsCount: number;
   applicationsCount: number;
   openTasksCount: number;
   interactionsCount: number;
+};
+
+export type RoleTarget = {
+  id: string;
+  title: string;
+  lane: string;
+  priority: string;
+  status: string;
+  target_company_id: string | null;
+  targetCompanyName: string;
+  notes: string;
+  source_group: string;
+  source_note: string;
+  created_at: string;
+  updated_at: string;
 };
 
 export type Contact = {
@@ -190,6 +208,7 @@ export type DashboardSummary = {
 
 export type AppDataSnapshot = {
   companies: Company[];
+  roleTargets: RoleTarget[];
   contacts: Contact[];
   applications: Application[];
   tasks: Task[];
@@ -207,4 +226,5 @@ export type HealthCheck = {
   contactCount: number;
   applicationCount: number;
   taskCount: number;
+  roleTargetCount: number;
 };

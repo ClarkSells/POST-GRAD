@@ -6,11 +6,13 @@ import {
   createCompany,
   createContact,
   createInteraction,
+  createRoleTarget,
   createTask,
   deleteApplication,
   deleteCompany,
   deleteContact,
   deleteInteraction,
+  deleteRoleTarget,
   deleteTask,
   getDataSnapshot,
   getDashboardSummary,
@@ -19,11 +21,13 @@ import {
   listCompanies,
   listContacts,
   listInteractions,
+  listRoleTargets,
   listTasks,
   updateApplication,
   updateCompany,
   updateContact,
   updateInteraction,
+  updateRoleTarget,
   updateSettings,
   updateTask
 } from "./services/database.js";
@@ -42,6 +46,11 @@ function registerIpcHandlers() {
   ipcMain.handle("companies:create", async (_event, payload) => createCompany(payload));
   ipcMain.handle("companies:update", async (_event, id, payload) => updateCompany(id, payload));
   ipcMain.handle("companies:delete", async (_event, id) => deleteCompany(id));
+
+  ipcMain.handle("role-targets:list", async () => listRoleTargets());
+  ipcMain.handle("role-targets:create", async (_event, payload) => createRoleTarget(payload));
+  ipcMain.handle("role-targets:update", async (_event, id, payload) => updateRoleTarget(id, payload));
+  ipcMain.handle("role-targets:delete", async (_event, id) => deleteRoleTarget(id));
 
   ipcMain.handle("contacts:list", async () => listContacts());
   ipcMain.handle("contacts:create", async (_event, payload) => createContact(payload));

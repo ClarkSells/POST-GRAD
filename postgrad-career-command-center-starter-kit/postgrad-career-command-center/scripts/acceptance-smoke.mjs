@@ -34,6 +34,7 @@ const mainSource = fs.readFileSync(path.join(root, "app/electron/main.ts"), "utf
 for (const channel of [
   "data:get-snapshot",
   "companies:create",
+  "role-targets:create",
   "contacts:create",
   "applications:create",
   "tasks:create",
@@ -49,6 +50,8 @@ const rendererSource = fs.readFileSync(path.join(root, "src/App.tsx"), "utf8");
 for (const marker of [
   "Today&apos;s Career Moves",
   "Add Company",
+  "Role Targets",
+  "Add Role Target",
   "Add Application",
   "Add Contact",
   "Add Task",

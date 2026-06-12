@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { getPostgradApi } from "./api";
-import { compareCommandItems, getDueTone } from "./lib/dashboardRules";
+import { compareCommandItems, getDueTone, isDueOnOrBefore, isOpenPipelineStatus } from "./lib/dashboardRules";
 import type {
   AppDataSnapshot,
   Application,
@@ -12,24 +12,27 @@ import type {
   HealthCheck,
   Interaction,
   PageKey,
+  RoleTarget,
   SettingsSnapshot,
   Task
 } from "./types";
 
 const navigation: Array<{ key: PageKey; label: string; eyebrow: string }> = [
   { key: "mission", label: "Mission Control", eyebrow: "Daily moves" },
-  { key: "companies", label: "Companies", eyebrow: "Target bank" },
-  { key: "applications", label: "Applications", eyebrow: "Pipeline" },
-  { key: "contacts", label: "Contacts", eyebrow: "Network" },
-  { key: "followups", label: "Follow-Ups", eyebrow: "Due queue" },
-  { key: "resume", label: "Resume Bank", eyebrow: "Proof" },
-  { key: "weekly", label: "Weekly Plan", eyebrow: "Execution" },
-  { key: "exports", label: "Exports", eyebrow: "Markdown" },
+  { key: "companies", label: "Company Bank", eyebrow: "Target bank" },
+  { key: "roleTargets", label: "Role Targets", eyebrow: "Target lanes" },
+  { key: "applications", label: "Application Pipeline", eyebrow: "Pipeline" },
+  { key: "contacts", label: "Networking CRM", eyebrow: "Network" },
+  { key: "followups", label: "Follow-Up Command", eyebrow: "Due queue" },
+  { key: "resume", label: "Resume & Interview", eyebrow: "Proof" },
+  { key: "weekly", label: "Weekly Game Plan", eyebrow: "Execution" },
+  { key: "exports", label: "Obsidian Export", eyebrow: "Markdown" },
   { key: "settings", label: "Settings", eyebrow: "Local paths" }
 ];
 
 const companyPriorities = ["A", "B", "C", "Watchlist"];
 const companyStatuses = ["Not Researched", "Researching", "Target", "Networked", "Applied", "Interviewing", "Rejected", "Paused", "Future Watchlist"];
+const roleTargetStatuses = ["Target", "Researching", "Networking", "Applied", "Interviewing", "Paused", "Archived"];
 const applicationStatuses = ["Saved", "Need Referral", "Applied", "Follow-Up Needed", "Phone Screen", "First Round", "Second Round", "Final Round", "Offer", "Rejected", "Paused"];
 const taskPriorities = ["Critical", "High", "Medium", "Low"];
 const taskStatuses = ["Open", "Done", "Snoozed", "Canceled"];
@@ -38,6 +41,7 @@ const interactionTypes = ["Email", "Call", "LinkedIn", "Coffee Chat", "Meeting",
 
 type ModalState =
   | { kind: "company"; mode: "create" | "edit"; record?: Company }
+  | { kind: "roleTarget"; mode: "create" | "edit"; record?: RoleTarget }
   | { kind: "contact"; mode: "create" | "edit"; record?: Contact }
   | { kind: "application"; mode: "create" | "edit"; record?: Application }
   | { kind: "task"; mode: "create" | "edit"; record?: Task }
@@ -45,6 +49,15 @@ type ModalState =
 
 type SelectedState = { kind: EntityKind; id: string } | null;
 type SearchSelection = NonNullable<SelectedState>;
+
+const entityLabels: Record<NonNullable<ModalState>["kind"], string> = {
+  company: "Company",
+  roleTarget: "Role Target",
+  contact: "Contact",
+  application: "Application",
+  task: "Task",
+  interaction: "Interaction"
+};
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
@@ -92,6 +105,10 @@ function contactById(data: AppDataSnapshot | null, id: string | null | undefined
 
 function applicationById(data: AppDataSnapshot | null, id: string | null | undefined) {
   return data?.applications.find((application) => application.id === id) ?? null;
+}
+
+function roleTargetById(data: AppDataSnapshot | null, id: string | null | undefined) {
+  return data?.roleTargets.find((roleTarget) => roleTarget.id === id) ?? null;
 }
 
 function requireRecord(modal: ModalState) {
@@ -158,6 +175,115 @@ function StatCard({ label, value, detail, tone }: { label: string; value: number
       <span>{label}</span>
       <strong>{value}</strong>
       <small>{detail}</small>
+    </article>
+  );
+}
+
+function compactNumber(value: number) {
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+}
+
+function percentOf(actual: number, goal: number) {
+  if (goal <= 0) {
+    return 100;
+  }
+  return Math.min(100, Math.max(0, Math.round((actual / goal) * 100)));
+}
+
+function daysFromToday(value: string | null) {
+  if (!value) {
+    return null;
+  }
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const target = new Date(`${value}T12:00:00`).getTime();
+  const today = new Date(`${todayIso()}T12:00:00`).getTime();
+  return Math.round((target - today) / oneDayMs);
+}
+
+function duePhrase(value: string | null) {
+  const delta = daysFromToday(value);
+  if (delta === null) {
+    return "No date";
+  }
+  if (delta < 0) {
+    return `${Math.abs(delta)}d overdue`;
+  }
+  if (delta === 0) {
+    return "Today";
+  }
+  if (delta === 1) {
+    return "Tomorrow";
+  }
+  return `${delta}d out`;
+}
+
+function ProgressMeter({ value, tone = "green" }: { value: number; tone?: string }) {
+  return (
+    <div className={classNames("progress-track", `progress-${tone}`)}>
+      <span style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
+    </div>
+  );
+}
+
+function MetricStrip({ items }: { items: Array<{ label: string; value: string | number; tone?: string }> }) {
+  return (
+    <div className="metric-strip">
+      {items.map((item) => (
+        <div className={classNames("metric-chip", item.tone && `metric-${item.tone}`)} key={item.label}>
+          <span>{item.label}</span>
+          <strong>{item.value}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function InsightBoard({
+  items
+}: {
+  items: Array<{
+    eyebrow: string;
+    title: string;
+    detail: string;
+    meta?: string;
+    tone?: string;
+  }>;
+}) {
+  return (
+    <section className="insight-board">
+      {items.map((item) => (
+        <article className={classNames("insight-card", item.tone && `insight-${item.tone}`)} key={`${item.eyebrow}-${item.title}`}>
+          <div>
+            <span className="eyebrow">{item.eyebrow}</span>
+            <strong>{item.title}</strong>
+            <p>{item.detail}</p>
+          </div>
+          {item.meta ? <span className="insight-meta">{item.meta}</span> : null}
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function SignalCard({
+  eyebrow,
+  title,
+  detail,
+  tone = "neutral",
+  children
+}: {
+  eyebrow: string;
+  title: string;
+  detail: string;
+  tone?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <article className={classNames("signal-card", `signal-${tone}`)}>
+      <span className="eyebrow">{eyebrow}</span>
+      <strong>{title}</strong>
+      <p>{detail}</p>
+      {children}
     </article>
   );
 }
@@ -273,10 +399,28 @@ function MissionControl({
   onSelect: (selected: SelectedState) => void;
 }) {
   const today = todayIso();
+  const openTasks = data.tasks.filter((task) => task.status === "Open");
+  const overdueTasks = openTasks.filter((task) => getDueTone(task.due_date, today) === "overdue");
+  const todayTasks = openTasks.filter((task) => getDueTone(task.due_date, today) === "today");
+  const weeklyProgress = data.weeklyPlan.goals.map((goal) => percentOf(goal.actual, goal.goal));
+  const weeklyAverage = weeklyProgress.length > 0 ? Math.round(weeklyProgress.reduce((sum, value) => sum + value, 0) / weeklyProgress.length) : 0;
+  const trackedRecords = data.companies.length + data.roleTargets.length + data.contacts.length + data.applications.length + data.tasks.length + data.interactions.length;
+  const activePipelineCount = summary.pipeline.reduce((sum, item) => sum + item.count, 0);
+  const urgentAction =
+    overdueTasks[0]?.title ??
+    todayTasks[0]?.title ??
+    summary.companyGaps[0]?.gap ??
+    "Keep the weekly execution rhythm moving.";
   const hotApplications = data.applications
-    .filter((application) => !["Rejected", "Paused"].includes(application.status))
+    .filter((application) => isOpenPipelineStatus(application.status))
     .sort((a, b) => b.probability_score - a.probability_score)
     .slice(0, 4);
+  const bestApplication = hotApplications[0];
+  const priorityRoles = data.roleTargets
+    .filter((roleTarget) => roleTarget.priority === "A" && roleTarget.status !== "Archived")
+    .slice(0, 5);
+  const bestRelationship = summary.warmRelationships[0];
+  const topCoverageGap = summary.companyGaps[0];
 
   return (
     <div className="page-stack">
@@ -284,7 +428,7 @@ function MissionControl({
         <div>
           <span className="eyebrow">PostGradOS</span>
           <h1>Mission Control</h1>
-          <p>Local command center for today&apos;s recruiting moves.</p>
+          <p>Local CRE recruiting cockpit for deciding what matters today, who needs attention, and which process is moving.</p>
         </div>
         <div className="hero-meta">
           <span>Generated {new Date(summary.generatedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
@@ -297,8 +441,64 @@ function MissionControl({
         <StatCard label="Due Now" value={summary.stats.followUpsDue} detail={`${summary.stats.overdueFollowUps} overdue`} tone="orange" />
         <StatCard label="Warm Contacts" value={summary.stats.warmContacts} detail="Warmth score 3+" tone="green" />
         <StatCard label="A-Tier Targets" value={summary.stats.aTierTargets} detail="Highest-priority firms" tone="gold" />
+        <StatCard label="Role Targets" value={priorityRoles.length} detail="A-priority lanes" tone="blue" />
         <StatCard label="Gaps" value={summary.stats.companiesWithoutContacts} detail={`${summary.stats.staleContacts} stale contacts`} tone="purple" />
       </section>
+
+      <section className="signal-grid">
+        <SignalCard eyebrow="Next best action" title={urgentAction} detail="Ranked from overdue tasks, today's queue, and coverage gaps." tone={overdueTasks.length > 0 ? "red" : "green"}>
+          <MetricStrip
+            items={[
+              { label: "Overdue", value: overdueTasks.length, tone: overdueTasks.length > 0 ? "red" : "green" },
+              { label: "Today", value: todayTasks.length, tone: "blue" },
+              { label: "Open", value: openTasks.length, tone: "gold" }
+            ]}
+          />
+        </SignalCard>
+        <SignalCard eyebrow="Weekly execution" title={`${weeklyAverage}% of target pace`} detail={data.weeklyPlan.notes || "Goals are calculated from the local database."} tone="gold">
+          <ProgressMeter value={weeklyAverage} tone="gold" />
+        </SignalCard>
+        <SignalCard eyebrow="Local database" title={`${compactNumber(trackedRecords)} tracked records`} detail="SQLite is local-only through the Electron preload boundary." tone="blue">
+          <MetricStrip
+            items={[
+              { label: "Companies", value: data.companies.length },
+              { label: "Roles", value: data.roleTargets.length },
+              { label: "Contacts", value: data.contacts.length },
+              { label: "Apps", value: activePipelineCount }
+            ]}
+          />
+        </SignalCard>
+      </section>
+
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Priority readout",
+            title: bestApplication ? `${bestApplication.companyName} / ${bestApplication.role_title}` : "No live application pressure",
+            detail: bestApplication
+              ? `${bestApplication.status} with ${bestApplication.probability_score}% probability and ${duePhrase(bestApplication.next_follow_up_date)} follow-up.`
+              : "Add or advance an application to give Mission Control a live process to manage.",
+            meta: bestApplication ? "Pipeline" : "Setup",
+            tone: bestApplication ? "gold" : "blue"
+          },
+          {
+            eyebrow: "Warmest relationship",
+            title: bestRelationship ? bestRelationship.name : "No warm path logged",
+            detail: bestRelationship
+              ? `${bestRelationship.company} / W${bestRelationship.warmthScore} / next touch ${duePhrase(bestRelationship.nextTouchDate)}.`
+              : "Score relationship warmth to surface referral paths and next touches.",
+            meta: bestRelationship ? "Network" : "CRM",
+            tone: bestRelationship ? "green" : "orange"
+          },
+          {
+            eyebrow: "Coverage risk",
+            title: topCoverageGap ? topCoverageGap.name : "Coverage clean",
+            detail: topCoverageGap ? topCoverageGap.gap : "A/B targets have contacts, application context, and next actions.",
+            meta: topCoverageGap ? `${topCoverageGap.fitScore} fit` : "Healthy",
+            tone: topCoverageGap ? "orange" : "green"
+          }
+        ]}
+      />
 
       <section className="dashboard-grid">
         <article className="panel panel-large">
@@ -319,7 +519,7 @@ function MissionControl({
                 const dueTone = getDueTone(move.dueDate, today);
                 const task = data.tasks.find((item) => item.id === move.id);
                 return (
-                  <div className="move-row" key={move.id}>
+                  <div className={classNames("move-row", dueTone === "overdue" && "is-overdue")} key={move.id}>
                     <span className="rank">{index + 1}</span>
                     <button className="row-main" onClick={() => task && onEditTask(task)}>
                       <strong>{move.title}</strong>
@@ -344,6 +544,27 @@ function MissionControl({
         <article className="panel">
           <div className="panel-header">
             <div>
+              <span className="eyebrow">Target lanes</span>
+              <h2>Priority Role Targets</h2>
+            </div>
+          </div>
+          <div className="compact-list">
+            {priorityRoles.map((roleTarget) => (
+              <button className="compact-row as-button" key={roleTarget.id} onClick={() => onSelect({ kind: "roleTarget", id: roleTarget.id })}>
+                <div>
+                  <strong>{roleTarget.title}</strong>
+                  <span>{roleTarget.targetCompanyName || roleTarget.lane}</span>
+                </div>
+                <Badge value={roleTarget.status} tone={statusTone(roleTarget.status)} />
+              </button>
+            ))}
+            {priorityRoles.length === 0 ? <EmptyState title="No priority roles" detail="Add a role target to focus the company bank." /> : null}
+          </div>
+        </article>
+
+        <article className="panel">
+          <div className="panel-header">
+            <div>
               <span className="eyebrow">Applications</span>
               <h2>Pipeline Snapshot</h2>
             </div>
@@ -356,11 +577,15 @@ function MissionControl({
               }
               return (
                 <div className="pipeline-row" key={status}>
-                  <span>{status}</span>
+                  <div>
+                    <span>{status}</span>
+                    <ProgressMeter value={activePipelineCount === 0 ? 0 : Math.round((item.count / activePipelineCount) * 100)} tone={statusTone(status)} />
+                  </div>
                   <strong>{item.count}</strong>
                 </div>
               );
             })}
+            {summary.pipeline.length === 0 ? <EmptyState title="No applications tracked" detail="Add a saved role or active process to build pipeline health." /> : null}
           </div>
         </article>
 
@@ -376,11 +601,13 @@ function MissionControl({
               <button className="compact-row as-button" key={application.id} onClick={() => onSelect({ kind: "application", id: application.id })}>
                 <div>
                   <strong>{application.role_title}</strong>
-                  <span>{application.companyName}</span>
+                  <span>{application.companyName} / {application.status}</span>
+                  <ProgressMeter value={application.probability_score} tone={application.probability_score >= 60 ? "gold" : "blue"} />
                 </div>
                 <Badge value={`${application.probability_score}%`} tone={application.probability_score >= 60 ? "gold" : "blue"} />
               </button>
             ))}
+            {hotApplications.length === 0 ? <EmptyState title="No active applications" detail="Save a role or start a process to track deal heat." /> : null}
           </div>
         </article>
 
@@ -396,11 +623,12 @@ function MissionControl({
               <button className="compact-row as-button" key={contact.id} onClick={() => onSelect({ kind: "contact", id: contact.id })}>
                 <div>
                   <strong>{contact.name}</strong>
-                  <span>{contact.company}</span>
+                  <span>{contact.company} / {formatDate(contact.nextTouchDate)}</span>
                 </div>
                 <Badge value={`W${contact.warmthScore}`} tone={relationshipTone(contact.warmthScore)} />
               </button>
             ))}
+            {summary.warmRelationships.length === 0 ? <EmptyState title="No warm relationships" detail="Add contacts and set warmth scores to identify referral paths." /> : null}
           </div>
         </article>
 
@@ -421,6 +649,7 @@ function MissionControl({
                 <Badge value={company.priority} tone={priorityTone(company.priority)} />
               </button>
             ))}
+            {summary.companyGaps.length === 0 ? <EmptyState title="Coverage is clean" detail="A/B targets have contacts, application context, and next actions." /> : null}
           </div>
         </article>
       </section>
@@ -443,8 +672,13 @@ function CompanyBank({
   const [priority, setPriority] = useState("All");
   const [status, setStatus] = useState("All");
   const [relationshipFilter, setRelationshipFilter] = useState("All");
+  const [fitFilter, setFitFilter] = useState("All");
   const categories = useMemo(() => ["All", ...Array.from(new Set(companies.map((company) => company.category))).sort()], [companies]);
   const [category, setCategory] = useState("All");
+  const aTierCount = companies.filter((company) => company.priority === "A").length;
+  const noContactCount = companies.filter((company) => company.contactsCount === 0).length;
+  const noApplicationCount = companies.filter((company) => company.applicationsCount === 0).length;
+  const averageFit = companies.length === 0 ? 0 : Math.round(companies.reduce((sum, company) => sum + company.fit_score, 0) / companies.length);
 
   const filteredCompanies = useMemo(
     () =>
@@ -453,16 +687,20 @@ function CompanyBank({
         const matchesPriority = priority === "All" || company.priority === priority;
         const matchesStatus = status === "All" || company.status === status;
         const matchesCategory = category === "All" || company.category === category;
+        const matchesFit = fitFilter === "All" || company.fit_score >= Number(fitFilter);
         const matchesRelationship =
           relationshipFilter === "All" ||
           (relationshipFilter === "Has contacts" && company.contactsCount > 0) ||
           (relationshipFilter === "No contacts" && company.contactsCount === 0) ||
           (relationshipFilter === "Has application" && company.applicationsCount > 0) ||
           (relationshipFilter === "No application" && company.applicationsCount === 0);
-        return matchesQuery && matchesPriority && matchesStatus && matchesCategory && matchesRelationship;
+        return matchesQuery && matchesPriority && matchesStatus && matchesCategory && matchesFit && matchesRelationship;
       }),
-    [category, companies, priority, query, relationshipFilter, status]
+    [category, companies, fitFilter, priority, query, relationshipFilter, status]
   );
+  const topFitCompany = [...filteredCompanies].sort((left, right) => right.fit_score - left.fit_score)[0];
+  const uncoveredCompany = filteredCompanies.find((company) => company.priority === "A" && company.contactsCount === 0);
+  const readyCompany = filteredCompanies.find((company) => company.contactsCount > 0 && company.applicationsCount === 0 && company.priority !== "Watchlist");
 
   return (
     <div className="page-stack">
@@ -478,6 +716,45 @@ function CompanyBank({
             </button>
           </>
         }
+      />
+      <MetricStrip
+        items={[
+          { label: "A-tier", value: aTierCount, tone: "gold" },
+          { label: "No contacts", value: noContactCount, tone: noContactCount > 0 ? "orange" : "green" },
+          { label: "No application", value: noApplicationCount, tone: "blue" },
+          { label: "Avg fit", value: `${averageFit}%`, tone: "green" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Best visible fit",
+            title: topFitCompany?.name ?? "No company selected",
+            detail: topFitCompany
+              ? `${topFitCompany.category} / ${topFitCompany.city_focus} / next action: ${topFitCompany.next_action || "not logged"}.`
+              : "Add target firms or clear filters to rebuild the company command list.",
+            meta: topFitCompany ? `${topFitCompany.fit_score} fit` : "Empty",
+            tone: topFitCompany ? "gold" : "blue"
+          },
+          {
+            eyebrow: "Coverage gap",
+            title: uncoveredCompany?.name ?? "No A-tier relationship gaps",
+            detail: uncoveredCompany
+              ? "A-priority target with no logged contact. Add a relationship before the target goes stale."
+              : "Visible A-tier firms have at least one relationship path logged.",
+            meta: uncoveredCompany ? "Needs contact" : "Covered",
+            tone: uncoveredCompany ? "orange" : "green"
+          },
+          {
+            eyebrow: "Application opportunity",
+            title: readyCompany?.name ?? "No ready gap",
+            detail: readyCompany
+              ? "Relationship coverage exists but no application is tracked yet. Decide whether this should enter the pipeline."
+              : "No obvious relationship-backed application gap in the current filter set.",
+            meta: readyCompany ? `${readyCompany.contactsCount} contacts` : "Review",
+            tone: readyCompany ? "blue" : "neutral"
+          }
+        ]}
       />
       <section className="panel">
         <FilterBar query={query} onQuery={setQuery} placeholder="Search companies, lanes, markets">
@@ -499,6 +776,13 @@ function CompanyBank({
           <select value={relationshipFilter} onChange={(event) => setRelationshipFilter(event.target.value)}>
             {["All", "Has contacts", "No contacts", "Has application", "No application"].map((option) => (
               <option key={option}>{option}</option>
+            ))}
+          </select>
+          <select value={fitFilter} onChange={(event) => setFitFilter(event.target.value)}>
+            {["All", "90", "80", "70"].map((option) => (
+              <option key={option} value={option}>
+                {option === "All" ? "All fit scores" : `${option}+ fit`}
+              </option>
             ))}
           </select>
         </FilterBar>
@@ -531,10 +815,14 @@ function CompanyBank({
                   <td>
                     <Badge value={company.status} tone={statusTone(company.status)} />
                   </td>
-                  <td>{company.fit_score}</td>
+                  <td>
+                    <strong>{company.fit_score}</strong>
+                    <ProgressMeter value={company.fit_score} tone={company.fit_score >= 90 ? "gold" : "blue"} />
+                  </td>
                   <td>
                     <span>{company.contactsCount} contacts</span>
                     <span>{company.applicationsCount} apps</span>
+                    <span>{company.openTasksCount} open tasks</span>
                   </td>
                   <td>{company.city_focus}</td>
                   <td>{company.next_action || "No next action logged"}</td>
@@ -548,6 +836,154 @@ function CompanyBank({
             </tbody>
           </table>
           {filteredCompanies.length === 0 ? <EmptyState title="No matching companies" detail="Adjust filters or add a new target." /> : null}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function RoleTargetsPage({
+  roleTargets,
+  onCreate,
+  onEdit,
+  onSelect
+}: {
+  roleTargets: RoleTarget[];
+  onCreate: () => void;
+  onEdit: (record: RoleTarget) => void;
+  onSelect: (id: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [priority, setPriority] = useState("All");
+  const [status, setStatus] = useState("All");
+  const lanes = useMemo(() => ["All", ...Array.from(new Set(roleTargets.map((roleTarget) => roleTarget.lane))).sort()], [roleTargets]);
+  const [lane, setLane] = useState("All");
+  const priorityCount = roleTargets.filter((roleTarget) => roleTarget.priority === "A").length;
+  const linkedCompanyCount = roleTargets.filter((roleTarget) => roleTarget.target_company_id).length;
+  const activeCount = roleTargets.filter((roleTarget) => !["Archived", "Paused"].includes(roleTarget.status)).length;
+
+  const filtered = useMemo(
+    () =>
+      roleTargets.filter((roleTarget) => {
+        const matchesQuery = includesQuery([roleTarget.title, roleTarget.lane, roleTarget.status, roleTarget.targetCompanyName, roleTarget.notes, roleTarget.source_group], query);
+        const matchesPriority = priority === "All" || roleTarget.priority === priority;
+        const matchesStatus = status === "All" || roleTarget.status === status;
+        const matchesLane = lane === "All" || roleTarget.lane === lane;
+        return matchesQuery && matchesPriority && matchesStatus && matchesLane;
+      }),
+    [lane, priority, query, roleTargets, status]
+  );
+  const topLane = filtered.find((roleTarget) => roleTarget.priority === "A") ?? filtered[0];
+  const unassignedLane = filtered.find((roleTarget) => !roleTarget.target_company_id && roleTarget.priority === "A");
+  const activeLane = filtered.find((roleTarget) => ["Networking", "Applied", "Interviewing"].includes(roleTarget.status));
+
+  return (
+    <div className="page-stack">
+      <PageHeader
+        eyebrow="Target lanes"
+        title="Role Targets"
+        detail="Editable role lanes from the old company bank canvas, separated from actual applications."
+        actions={
+          <>
+            <Badge value={`${filtered.length} visible`} tone="blue" />
+            <button className="primary-button" onClick={onCreate}>
+              Add Role Target
+            </button>
+          </>
+        }
+      />
+      <MetricStrip
+        items={[
+          { label: "A-priority", value: priorityCount, tone: "gold" },
+          { label: "Linked companies", value: linkedCompanyCount, tone: "blue" },
+          { label: "Active lanes", value: activeCount, tone: "green" },
+          { label: "Total roles", value: roleTargets.length, tone: "neutral" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Primary lane",
+            title: topLane?.title ?? "No role target visible",
+            detail: topLane ? `${topLane.lane} / ${topLane.status}. ${topLane.notes || "No notes logged."}` : "Add a role target to tie companies to an actual recruiting thesis.",
+            meta: topLane ? topLane.priority : "Empty",
+            tone: topLane?.priority === "A" ? "gold" : "blue"
+          },
+          {
+            eyebrow: "Assignment gap",
+            title: unassignedLane?.title ?? "A-lanes assigned or filtered",
+            detail: unassignedLane ? "High-priority role lane has no target company attached yet." : "No visible A-priority lane is missing a company assignment.",
+            meta: unassignedLane ? "Unassigned" : "Clean",
+            tone: unassignedLane ? "orange" : "green"
+          },
+          {
+            eyebrow: "Live motion",
+            title: activeLane?.title ?? "No active lane motion",
+            detail: activeLane ? `${activeLane.status} at ${activeLane.targetCompanyName || "unassigned company"}.` : "Move one target lane into networking or applied status for demo pressure.",
+            meta: activeLane?.status ?? "Target",
+            tone: activeLane ? "green" : "neutral"
+          }
+        ]}
+      />
+      <section className="panel">
+        <FilterBar query={query} onQuery={setQuery} placeholder="Search role targets, lanes, companies">
+          <select value={priority} onChange={(event) => setPriority(event.target.value)}>
+            {["All", ...companyPriorities].map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+          <select value={status} onChange={(event) => setStatus(event.target.value)}>
+            {["All", ...roleTargetStatuses].map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+          <select value={lane} onChange={(event) => setLane(event.target.value)}>
+            {lanes.map((option) => (
+              <option key={option}>{option}</option>
+            ))}
+          </select>
+        </FilterBar>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Role Target</th>
+                <th>Priority</th>
+                <th>Status</th>
+                <th>Lane</th>
+                <th>Linked Company</th>
+                <th>Source</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((roleTarget) => (
+                <tr key={roleTarget.id}>
+                  <td>
+                    <button className="table-link" onClick={() => onSelect(roleTarget.id)}>
+                      <strong>{roleTarget.title}</strong>
+                      <span>{roleTarget.notes || "No role notes logged"}</span>
+                    </button>
+                  </td>
+                  <td>
+                    <Badge value={roleTarget.priority} tone={priorityTone(roleTarget.priority)} />
+                  </td>
+                  <td>
+                    <Badge value={roleTarget.status} tone={statusTone(roleTarget.status)} />
+                  </td>
+                  <td>{roleTarget.lane}</td>
+                  <td>{roleTarget.targetCompanyName || "Unassigned"}</td>
+                  <td>{roleTarget.source_group || "Manual"}</td>
+                  <td>
+                    <button className="mini-button" onClick={() => onEdit(roleTarget)}>
+                      Edit
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {filtered.length === 0 ? <EmptyState title="No matching role targets" detail="Adjust filters or add a target lane." /> : null}
         </div>
       </section>
     </div>
@@ -569,12 +1005,21 @@ function ApplicationsPage({
   const [status, setStatus] = useState("All");
   const [lane, setLane] = useState("All");
   const lanes = useMemo(() => ["All", ...Array.from(new Set(applications.map((application) => application.role_lane))).sort()], [applications]);
+  const activeApplications = applications.filter((application) => isOpenPipelineStatus(application.status));
+  const needsReferral = applications.filter((application) => application.status === "Need Referral").length;
+  const dueFollowUps = applications.filter((application) => isDueOnOrBefore(application.next_follow_up_date, todayIso())).length;
+  const averageProbability = activeApplications.length === 0 ? 0 : Math.round(activeApplications.reduce((sum, application) => sum + application.probability_score, 0) / activeApplications.length);
   const filtered = applications.filter(
     (application) =>
       includesQuery([application.role_title, application.companyName, application.role_lane, application.location, application.notes], query) &&
       (status === "All" || application.status === status) &&
       (lane === "All" || application.role_lane === lane)
   );
+  const strongestApplication = [...activeApplications].sort((left, right) => right.probability_score - left.probability_score)[0];
+  const nextFollowUp = [...activeApplications]
+    .filter((application) => application.next_follow_up_date)
+    .sort((left, right) => String(left.next_follow_up_date).localeCompare(String(right.next_follow_up_date)))[0];
+  const referralGap = activeApplications.find((application) => application.status === "Need Referral" || !application.referral_contact_id);
 
   return (
     <div className="page-stack">
@@ -584,15 +1029,57 @@ function ApplicationsPage({
         detail="Track every process from saved role through offer, with referral paths and next follow-up dates."
         actions={<button className="primary-button" onClick={onCreate}>Add Application</button>}
       />
+      <MetricStrip
+        items={[
+          { label: "Active", value: activeApplications.length, tone: "blue" },
+          { label: "Need referral", value: needsReferral, tone: needsReferral > 0 ? "orange" : "green" },
+          { label: "Due follow-up", value: dueFollowUps, tone: dueFollowUps > 0 ? "red" : "green" },
+          { label: "Avg probability", value: `${averageProbability}%`, tone: "gold" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Strongest process",
+            title: strongestApplication ? `${strongestApplication.companyName} / ${strongestApplication.role_title}` : "No active process",
+            detail: strongestApplication
+              ? `${strongestApplication.status} / ${strongestApplication.probability_score}% probability / ${strongestApplication.role_lane}.`
+              : "Start or save an application to make pipeline health meaningful.",
+            meta: strongestApplication?.status ?? "Empty",
+            tone: strongestApplication ? "gold" : "blue"
+          },
+          {
+            eyebrow: "Next follow-up",
+            title: nextFollowUp ? nextFollowUp.companyName : "No dated follow-up",
+            detail: nextFollowUp ? `${nextFollowUp.role_title} is ${duePhrase(nextFollowUp.next_follow_up_date)}.` : "Add follow-up dates to keep application processes from drifting.",
+            meta: nextFollowUp ? formatDate(nextFollowUp.next_follow_up_date) : "Schedule",
+            tone: nextFollowUp ? getDueTone(nextFollowUp.next_follow_up_date, todayIso()) : "orange"
+          },
+          {
+            eyebrow: "Referral gap",
+            title: referralGap ? referralGap.companyName : "Referral coverage logged",
+            detail: referralGap ? `${referralGap.role_title} needs a warm path or explicit no-referral decision.` : "Visible active applications have referral context.",
+            meta: referralGap ? "Needs path" : "Covered",
+            tone: referralGap ? "orange" : "green"
+          }
+        ]}
+      />
       <section className="kanban-preview">
         {applicationStatuses.slice(0, 9).map((pipelineStatus) => {
-          const count = applications.filter((application) => application.status === pipelineStatus).length;
+          const stageApplications = applications.filter((application) => application.status === pipelineStatus);
+          const count = stageApplications.length;
           return (
             <div className="kanban-column" key={pipelineStatus}>
               <div>
                 <strong>{pipelineStatus}</strong>
                 <Badge value={count} tone={count > 0 ? statusTone(pipelineStatus) : "neutral"} />
               </div>
+              {stageApplications.slice(0, 2).map((application) => (
+                <button className="kanban-card" key={application.id} onClick={() => onSelect(application.id)}>
+                  <strong>{application.companyName}</strong>
+                  <span>{application.role_title}</span>
+                </button>
+              ))}
             </div>
           );
         })}
@@ -642,7 +1129,10 @@ function ApplicationsPage({
                     <Badge value={formatDate(application.next_follow_up_date)} tone={getDueTone(application.next_follow_up_date, todayIso())} />
                   </td>
                   <td>{application.referralContactName || "No referral"}</td>
-                  <td>{application.probability_score}%</td>
+                  <td>
+                    <strong>{application.probability_score}%</strong>
+                    <ProgressMeter value={application.probability_score} tone={application.probability_score >= 60 ? "gold" : "blue"} />
+                  </td>
                   <td>
                     <button className="mini-button" onClick={() => onEdit(application)}>
                       Edit
@@ -673,12 +1163,19 @@ function ContactsPage({
   const [query, setQuery] = useState("");
   const [warmth, setWarmth] = useState("All");
   const [relationship, setRelationship] = useState("All");
+  const warmContacts = contacts.filter((contact) => contact.warmth_score >= 3).length;
+  const champions = contacts.filter((contact) => contact.warmth_score >= 5 || contact.referral_potential >= 5).length;
+  const staleContacts = contacts.filter((contact) => getDueTone(contact.next_touch_date, todayIso()) === "overdue").length;
+  const unassignedContacts = contacts.filter((contact) => !contact.company_id).length;
   const filtered = contacts.filter(
     (contact) =>
       includesQuery([contact.name, contact.companyName, contact.title, contact.relationship_type, contact.notes], query) &&
       (warmth === "All" || contact.warmth_score >= Number(warmth)) &&
       (relationship === "All" || contact.relationship_type === relationship)
   );
+  const warmestContact = [...filtered].sort((left, right) => right.warmth_score + right.referral_potential - (left.warmth_score + left.referral_potential))[0];
+  const staleContact = filtered.find((contact) => getDueTone(contact.next_touch_date, todayIso()) === "overdue");
+  const referralContact = filtered.find((contact) => contact.referral_potential >= 4 && contact.openTasksCount === 0);
 
   return (
     <div className="page-stack">
@@ -687,6 +1184,39 @@ function ContactsPage({
         title="Contacts"
         detail="Relationship warmth, referral potential, next-touch discipline, and interaction history."
         actions={<button className="primary-button" onClick={onCreate}>Add Contact</button>}
+      />
+      <MetricStrip
+        items={[
+          { label: "Warm", value: warmContacts, tone: "green" },
+          { label: "Champions", value: champions, tone: "gold" },
+          { label: "Stale", value: staleContacts, tone: staleContacts > 0 ? "red" : "green" },
+          { label: "Unassigned", value: unassignedContacts, tone: unassignedContacts > 0 ? "orange" : "blue" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Warmest path",
+            title: warmestContact ? `${warmestContact.name} / ${warmestContact.companyName}` : "No relationship visible",
+            detail: warmestContact ? `${warmestContact.title || "No title"} / ${warmestContact.relationship_type}.` : "Add contacts and warmth scores to surface referral paths.",
+            meta: warmestContact ? `W${warmestContact.warmth_score} R${warmestContact.referral_potential}` : "Empty",
+            tone: warmestContact ? "green" : "blue"
+          },
+          {
+            eyebrow: "Stale touch",
+            title: staleContact?.name ?? "No stale visible touches",
+            detail: staleContact ? `${staleContact.companyName} was due ${duePhrase(staleContact.next_touch_date)}.` : "Current filters do not show an overdue relationship touch.",
+            meta: staleContact ? formatDate(staleContact.next_touch_date) : "Clean",
+            tone: staleContact ? "red" : "green"
+          },
+          {
+            eyebrow: "Referral action",
+            title: referralContact?.name ?? "No idle champion",
+            detail: referralContact ? "High referral potential with no open task. Create a specific ask or touchpoint." : "No high-referral contact is sitting without open work.",
+            meta: referralContact ? "Create ask" : "Covered",
+            tone: referralContact ? "gold" : "neutral"
+          }
+        ]}
       />
       <section className="panel">
         <FilterBar query={query} onQuery={setQuery} placeholder="Search contacts, firms, titles">
@@ -729,7 +1259,10 @@ function ContactsPage({
                   <td>
                     <Badge value={`W${contact.warmth_score}`} tone={relationshipTone(contact.warmth_score)} />
                   </td>
-                  <td>{contact.referral_potential}/5</td>
+                  <td>
+                    <strong>{contact.referral_potential}/5</strong>
+                    <ProgressMeter value={contact.referral_potential * 20} tone={relationshipTone(contact.referral_potential)} />
+                  </td>
                   <td>{formatDate(contact.last_touch_date)}</td>
                   <td>
                     <Badge value={formatDate(contact.next_touch_date)} tone={getDueTone(contact.next_touch_date, todayIso())} />
@@ -754,17 +1287,23 @@ function FollowUpsPage({
   tasks,
   onCreate,
   onEdit,
-  onComplete
+  onComplete,
+  onSnooze
 }: {
   tasks: Task[];
   onCreate: () => void;
   onEdit: (record: Task) => void;
   onComplete: (record: Task) => void;
+  onSnooze: (record: Task) => void;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("Open");
   const [due, setDue] = useState("All");
   const today = todayIso();
+  const openTasks = tasks.filter((task) => task.status === "Open");
+  const overdueCount = openTasks.filter((task) => getDueTone(task.due_date, today) === "overdue").length;
+  const todayCount = openTasks.filter((task) => getDueTone(task.due_date, today) === "today").length;
+  const upcomingCount = openTasks.filter((task) => getDueTone(task.due_date, today) === "upcoming").length;
   const filtered = tasks
     .filter((task) => {
       const dueTone = getDueTone(task.due_date, today);
@@ -776,6 +1315,15 @@ function FollowUpsPage({
       );
     })
     .sort((a, b) => compareCommandItems(a, b, today));
+  const groups = [
+    { label: "Overdue", tone: "overdue", rows: filtered.filter((task) => getDueTone(task.due_date, today) === "overdue") },
+    { label: "Due Today", tone: "today", rows: filtered.filter((task) => getDueTone(task.due_date, today) === "today") },
+    { label: "Upcoming", tone: "upcoming", rows: filtered.filter((task) => getDueTone(task.due_date, today) === "upcoming") },
+    { label: "Unscheduled", tone: "none", rows: filtered.filter((task) => getDueTone(task.due_date, today) === "none") }
+  ].filter((group) => group.rows.length > 0);
+  const nextOpenTask = openTasks.slice().sort((left, right) => compareCommandItems(left, right, today))[0];
+  const criticalTask = openTasks.find((task) => task.priority === "Critical" || task.priority === "High");
+  const unscheduledCount = openTasks.filter((task) => !task.due_date).length;
 
   return (
     <div className="page-stack">
@@ -784,6 +1332,39 @@ function FollowUpsPage({
         title="Follow-Ups"
         detail="One command center for relationship, application, research, and proof-bank tasks."
         actions={<button className="primary-button" onClick={onCreate}>Add Task</button>}
+      />
+      <MetricStrip
+        items={[
+          { label: "Overdue", value: overdueCount, tone: overdueCount > 0 ? "red" : "green" },
+          { label: "Today", value: todayCount, tone: "orange" },
+          { label: "Upcoming", value: upcomingCount, tone: "blue" },
+          { label: "Open", value: openTasks.length, tone: "gold" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Next action",
+            title: nextOpenTask?.title ?? "No open task",
+            detail: nextOpenTask ? `${nextOpenTask.task_type} linked to ${nextOpenTask.linkedCompanyName || nextOpenTask.linkedContactName || nextOpenTask.linkedApplicationTitle || "PostGradOS"}.` : "Follow-up queue is clear.",
+            meta: nextOpenTask ? duePhrase(nextOpenTask.due_date) : "Clear",
+            tone: nextOpenTask ? getDueTone(nextOpenTask.due_date, today) : "green"
+          },
+          {
+            eyebrow: "Priority pressure",
+            title: criticalTask?.title ?? "No high-priority pressure",
+            detail: criticalTask ? `${criticalTask.priority} task due ${duePhrase(criticalTask.due_date)}.` : "No open Critical or High priority task in the queue.",
+            meta: criticalTask?.priority ?? "Stable",
+            tone: criticalTask ? priorityTone(criticalTask.priority) : "green"
+          },
+          {
+            eyebrow: "Scheduling quality",
+            title: `${unscheduledCount} unscheduled open tasks`,
+            detail: unscheduledCount > 0 ? "Put dates on loose work so Mission Control can rank it correctly." : "All open work has a due date.",
+            meta: unscheduledCount > 0 ? "Needs dates" : "Clean",
+            tone: unscheduledCount > 0 ? "orange" : "green"
+          }
+        ]}
       />
       <section className="panel">
         <FilterBar query={query} onQuery={setQuery} placeholder="Search tasks and linked records">
@@ -799,27 +1380,40 @@ function FollowUpsPage({
           </select>
         </FilterBar>
         <div className="move-list">
-          {filtered.map((task) => {
-            const tone = getDueTone(task.due_date, today);
-            return (
-              <div className={classNames("move-row", tone === "overdue" && task.status === "Open" && "is-overdue")} key={task.id}>
-                <span className="rank">{formatDate(task.due_date)}</span>
-                <button className="row-main" onClick={() => onEdit(task)}>
-                  <strong>{task.title}</strong>
-                  <LinkedEntity task={task} />
-                </button>
-                <div className="row-badges">
-                  <Badge value={task.priority} tone={priorityTone(task.priority)} />
-                  <Badge value={task.status} tone={statusTone(task.status)} />
-                  {task.status === "Open" ? (
-                    <button className="mini-button" onClick={() => onComplete(task)}>
-                      Done
-                    </button>
-                  ) : null}
-                </div>
+          {groups.map((group) => (
+            <div className="task-group" key={group.label}>
+              <div className="task-group-header">
+                <span className="eyebrow">{group.label}</span>
+                <Badge value={group.rows.length} tone={group.tone} />
               </div>
-            );
-          })}
+              {group.rows.map((task) => {
+                const tone = getDueTone(task.due_date, today);
+                return (
+                  <div className={classNames("move-row", tone === "overdue" && task.status === "Open" && "is-overdue")} key={task.id}>
+                    <span className="rank">{formatDate(task.due_date)}</span>
+                    <button className="row-main" onClick={() => onEdit(task)}>
+                      <strong>{task.title}</strong>
+                      <LinkedEntity task={task} />
+                    </button>
+                    <div className="row-badges">
+                      <Badge value={task.priority} tone={priorityTone(task.priority)} />
+                      <Badge value={task.status} tone={statusTone(task.status)} />
+                      {task.status === "Open" ? (
+                        <>
+                          <button className="mini-button" onClick={() => onSnooze(task)}>
+                            Snooze
+                          </button>
+                          <button className="mini-button" onClick={() => onComplete(task)}>
+                            Done
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
           {filtered.length === 0 ? <EmptyState title="No matching follow-ups" detail="Create a task or clear filters." /> : null}
         </div>
       </section>
@@ -828,9 +1422,47 @@ function FollowUpsPage({
 }
 
 function ResumeBankPage({ data }: { data: AppDataSnapshot }) {
+  const linkedResumes = data.resumeVersions.filter((resume) => resume.file_path).length;
+  const storyCount = data.interviewStories.length;
+  const topStories = data.interviewStories.slice(0, 4);
+  const primaryResume = data.resumeVersions.find((resume) => resume.target_lane.includes("Industrial")) ?? data.resumeVersions[0];
+  const strongestStory = data.interviewStories[0];
   return (
     <div className="page-stack">
       <PageHeader eyebrow="Proof" title="Resume Bank" detail="Lightweight proof-bank surface for lane-specific resumes and STAR stories." />
+      <MetricStrip
+        items={[
+          { label: "Resume versions", value: data.resumeVersions.length, tone: "blue" },
+          { label: "Linked files", value: linkedResumes, tone: linkedResumes > 0 ? "green" : "orange" },
+          { label: "STAR stories", value: storyCount, tone: "gold" },
+          { label: "Planned banks", value: "Bullets / templates", tone: "neutral" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Primary resume",
+            title: primaryResume?.name ?? "No resume version",
+            detail: primaryResume ? `${primaryResume.target_lane}. ${primaryResume.notes}` : "Add resume versions to anchor interview and application prep.",
+            meta: primaryResume?.file_path ? "Linked" : "Path needed",
+            tone: primaryResume?.file_path ? "green" : "orange"
+          },
+          {
+            eyebrow: "Best proof story",
+            title: strongestStory?.title ?? "No STAR story",
+            detail: strongestStory ? `${strongestStory.skill_shown} / best for ${strongestStory.best_used_for || "general prep"}.` : "Seed or add STAR stories before live interviews.",
+            meta: strongestStory ? "Interview proof" : "Empty",
+            tone: strongestStory ? "gold" : "blue"
+          },
+          {
+            eyebrow: "Honest scope",
+            title: "Writable proof bank is planned",
+            detail: "Current phase indexes seeded resumes and stories; bullet-bank editing is intentionally labeled future work.",
+            meta: "Planned",
+            tone: "neutral"
+          }
+        ]}
+      />
       <section className="two-column">
         <article className="panel">
           <div className="panel-header">
@@ -845,10 +1477,12 @@ function ResumeBankPage({ data }: { data: AppDataSnapshot }) {
                 <div>
                   <strong>{resume.name}</strong>
                   <span>{resume.target_lane}</span>
+                  <span>{resume.notes}</span>
                 </div>
                 <Badge value={resume.file_path ? "Linked" : "Path needed"} tone={resume.file_path ? "green" : "orange"} />
               </div>
             ))}
+            {data.resumeVersions.length === 0 ? <EmptyState title="No resume versions" detail="Track lane-specific versions before interview prep." /> : null}
           </div>
         </article>
         <article className="panel">
@@ -859,7 +1493,7 @@ function ResumeBankPage({ data }: { data: AppDataSnapshot }) {
             </div>
           </div>
           <div className="story-list">
-            {data.interviewStories.map((story) => (
+            {topStories.map((story) => (
               <div className="story-card" key={story.id}>
                 <strong>{story.title}</strong>
                 <span>{story.skill_shown}</span>
@@ -867,14 +1501,26 @@ function ResumeBankPage({ data }: { data: AppDataSnapshot }) {
                 <Badge value={story.best_used_for || "General prep"} tone="gold" />
               </div>
             ))}
+            {topStories.length === 0 ? <EmptyState title="No interview stories" detail="Add STAR stories before live interview cycles." /> : null}
           </div>
         </article>
+      </section>
+      <section className="signal-grid">
+        <SignalCard eyebrow="Implemented now" title="Resume versions and STAR stories" detail="Seeded and visible in the local database for demo prep." tone="green" />
+        <SignalCard eyebrow="Planned next" title="Bullet bank, answers, and templates" detail="Not yet writable in this phase, so the UI labels them honestly as planned." tone="blue" />
+        <SignalCard eyebrow="Operating rule" title="Keep files local" detail="Paths can point to private local files; no resumes are uploaded or synced." tone="gold" />
       </section>
     </div>
   );
 }
 
 function WeeklyPlanPage({ data }: { data: AppDataSnapshot }) {
+  const average = data.weeklyPlan.goals.length === 0 ? 0 : Math.round(data.weeklyPlan.goals.reduce((sum, goal) => sum + percentOf(goal.actual, goal.goal), 0) / data.weeklyPlan.goals.length);
+  const completedGoals = data.weeklyPlan.goals.filter((goal) => percentOf(goal.actual, goal.goal) >= 100).length;
+  const behindGoal = data.weeklyPlan.goals
+    .filter((goal) => percentOf(goal.actual, goal.goal) < 70)
+    .sort((left, right) => percentOf(left.actual, left.goal) - percentOf(right.actual, right.goal))[0];
+  const strongestGoal = [...data.weeklyPlan.goals].sort((left, right) => percentOf(right.actual, right.goal) - percentOf(left.actual, left.goal))[0];
   return (
     <div className="page-stack">
       <PageHeader
@@ -882,9 +1528,42 @@ function WeeklyPlanPage({ data }: { data: AppDataSnapshot }) {
         title="Weekly Plan"
         detail={`${formatDate(data.weeklyPlan.week_start_date)} through ${formatDate(data.weeklyPlan.week_end_date)}`}
       />
+      <MetricStrip
+        items={[
+          { label: "Average pace", value: `${average}%`, tone: "gold" },
+          { label: "Goals hit", value: `${completedGoals}/${data.weeklyPlan.goals.length}`, tone: completedGoals > 0 ? "green" : "orange" },
+          { label: "Open follow-ups", value: data.tasks.filter((task) => task.status === "Open").length, tone: "blue" },
+          { label: "Active apps", value: data.applications.filter((application) => isOpenPipelineStatus(application.status)).length, tone: "green" }
+        ]}
+      />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Week health",
+            title: `${average}% average pace`,
+            detail: completedGoals === data.weeklyPlan.goals.length ? "All tracked weekly goals are at or above plan." : `${completedGoals} goals are already at target.`,
+            meta: `${completedGoals}/${data.weeklyPlan.goals.length}`,
+            tone: average >= 80 ? "green" : average >= 50 ? "gold" : "orange"
+          },
+          {
+            eyebrow: "Biggest gap",
+            title: behindGoal?.label ?? "No weak goal",
+            detail: behindGoal ? `${behindGoal.actual}/${behindGoal.goal} completed. This is the best place to add a task.` : "No weekly goal is below 70% pace.",
+            meta: behindGoal ? `${percentOf(behindGoal.actual, behindGoal.goal)}%` : "Clean",
+            tone: behindGoal ? "orange" : "green"
+          },
+          {
+            eyebrow: "Best progress",
+            title: strongestGoal?.label ?? "No goals loaded",
+            detail: strongestGoal ? `${strongestGoal.actual}/${strongestGoal.goal} completed.` : "Weekly goals will appear after the database seed loads.",
+            meta: strongestGoal ? `${percentOf(strongestGoal.actual, strongestGoal.goal)}%` : "Empty",
+            tone: strongestGoal?.tone ?? "neutral"
+          }
+        ]}
+      />
       <section className="goal-grid">
         {data.weeklyPlan.goals.map((goal) => {
-          const pct = goal.goal === 0 ? 100 : Math.min(100, Math.round((goal.actual / goal.goal) * 100));
+          const pct = percentOf(goal.actual, goal.goal);
           return (
             <article className="goal-card" key={goal.label}>
               <div>
@@ -893,9 +1572,7 @@ function WeeklyPlanPage({ data }: { data: AppDataSnapshot }) {
                   {goal.actual}/{goal.goal}
                 </strong>
               </div>
-              <div className="progress-track">
-                <span style={{ width: `${pct}%` }} />
-              </div>
+              <ProgressMeter value={pct} tone={goal.tone} />
               <Badge value={`${pct}%`} tone={goal.tone} />
             </article>
           );
@@ -911,6 +1588,8 @@ function WeeklyPlanPage({ data }: { data: AppDataSnapshot }) {
 
 function ExportsPage({ data }: { data: AppDataSnapshot }) {
   const topCompanies = data.companies.slice(0, 5);
+  const openTasks = data.tasks.filter((task) => task.status === "Open");
+  const exportReadyItems = topCompanies.length + openTasks.length + data.applications.filter((application) => isOpenPipelineStatus(application.status)).length;
   const preview = [
     "# PostGradOS Weekly Export Preview",
     "",
@@ -920,12 +1599,42 @@ function ExportsPage({ data }: { data: AppDataSnapshot }) {
     ...topCompanies.map((company) => `- ${company.name}: ${company.next_action || "No next action logged"}`),
     "",
     "## Open Follow-Ups",
-    ...data.tasks.filter((task) => task.status === "Open").slice(0, 6).map((task) => `- ${formatDate(task.due_date)} - ${task.title}`)
+    ...openTasks.slice(0, 6).map((task) => `- ${formatDate(task.due_date)} - ${task.title}`)
   ].join("\n");
 
   return (
     <div className="page-stack">
       <PageHeader eyebrow="Markdown" title="Exports" detail="Functional preview only. Full Obsidian export stays in a later phase." />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Demo export",
+            title: `${exportReadyItems} records summarized`,
+            detail: "Preview is generated from local SQLite state and is safe to show as a weekly operating brief.",
+            meta: "Markdown",
+            tone: "green"
+          },
+          {
+            eyebrow: "Boundary",
+            title: "No filesystem writes yet",
+            detail: "Obsidian folder writes and overwrite protection remain planned, so this screen stays honest.",
+            meta: "Preview only",
+            tone: "orange"
+          },
+          {
+            eyebrow: "Data included",
+            title: `${topCompanies.length} priority firms`,
+            detail: `${openTasks.length} open moves and active application context are included in the preview.`,
+            meta: "Local",
+            tone: "gold"
+          }
+        ]}
+      />
+      <section className="signal-grid">
+        <SignalCard eyebrow="Available now" title="Export Preview" detail="A readable Markdown weekly brief generated from local companies, contacts, applications, and tasks." tone="green" />
+        <SignalCard eyebrow="Planned" title="Write to Obsidian vault" detail="Folder writes, backlinks, and overwrite protection are intentionally future work." tone="blue" />
+        <SignalCard eyebrow="Included records" title={`${data.companies.length} companies / ${openTasks.length} open moves`} detail="Preview data is safe for demo and contains no private credentials." tone="gold" />
+      </section>
       <section className="panel">
         <pre className="markdown-preview">{preview}</pre>
       </section>
@@ -949,6 +1658,36 @@ function SettingsPage({
   return (
     <div className="page-stack">
       <PageHeader eyebrow="Local paths" title="Settings" detail="Local-only configuration. No auth, cloud sync, scraping, or external services." />
+      <InsightBoard
+        items={[
+          {
+            eyebrow: "Runtime status",
+            title: "Local database resolved",
+            detail: settings.databasePath || "Database path is resolved by Electron after startup.",
+            meta: "sql.js",
+            tone: "green"
+          },
+          {
+            eyebrow: "Export target",
+            title: settings.obsidianVaultPath || "No Obsidian path set",
+            detail: settings.obsidianVaultPath ? "Path is saved for planned Markdown export workflows." : "Set this when the export writer is implemented.",
+            meta: settings.obsidianVaultPath ? "Configured" : "Optional",
+            tone: settings.obsidianVaultPath ? "blue" : "neutral"
+          },
+          {
+            eyebrow: "Backup target",
+            title: settings.backupFolder || "No backup folder set",
+            detail: settings.backupFolder ? "Captured for later backup workflows; no automated restore runs yet." : "Backup automation is still planned.",
+            meta: settings.backupFolder ? "Configured" : "Planned",
+            tone: settings.backupFolder ? "gold" : "orange"
+          }
+        ]}
+      />
+      <section className="signal-grid">
+        <SignalCard eyebrow="Runtime" title="SQLite local database" detail={settings.databasePath || "Database path is resolved by Electron at runtime."} tone="green" />
+        <SignalCard eyebrow="Boundary" title="No cloud account required" detail="All current writes stay on this machine through the preload API." tone="blue" />
+        <SignalCard eyebrow="Planned" title="Backup and restore" detail="Backup folder is captured now; automated restore remains future work." tone="gold" />
+      </section>
       <section className="panel form-panel">
         <form onSubmit={submit}>
           <label>
@@ -987,19 +1726,24 @@ function DetailPanel({
   selected,
   onClose,
   onEdit,
-  onAddInteraction
+  onAddInteraction,
+  onCreateApplication,
+  onCreateTask
 }: {
   data: AppDataSnapshot;
   selected: SelectedState;
   onClose: () => void;
   onEdit: (modal: ModalState) => void;
   onAddInteraction: (seed?: Partial<Interaction>) => void;
+  onCreateApplication: (seed?: Partial<Application>) => void;
+  onCreateTask: (seed?: Partial<Task>) => void;
 }) {
   if (!selected) {
     return null;
   }
 
   const company = selected.kind === "company" ? companyById(data, selected.id) : null;
+  const roleTarget = selected.kind === "roleTarget" ? roleTargetById(data, selected.id) : null;
   const contact = selected.kind === "contact" ? contactById(data, selected.id) : null;
   const application = selected.kind === "application" ? applicationById(data, selected.id) : null;
   const task = selected.kind === "task" ? data.tasks.find((item) => item.id === selected.id) ?? null : null;
@@ -1013,15 +1757,23 @@ function DetailPanel({
       return false;
     })
     .slice(0, 8);
+  const relatedTasks = data.tasks
+    .filter((item) => {
+      if (company) return item.linked_company_id === company.id;
+      if (contact) return item.linked_contact_id === contact.id;
+      if (application) return item.linked_application_id === application.id;
+      return false;
+    })
+    .slice(0, 6);
 
-  const title = company?.name ?? contact?.name ?? application?.role_title ?? task?.title ?? interaction?.summary ?? "Record";
-  const subtitle = company?.category ?? contact?.companyName ?? application?.companyName ?? task?.task_type ?? interaction?.interaction_type ?? "";
+  const title = company?.name ?? roleTarget?.title ?? contact?.name ?? application?.role_title ?? task?.title ?? interaction?.summary ?? "Record";
+  const subtitle = company?.category ?? roleTarget?.lane ?? contact?.companyName ?? application?.companyName ?? task?.task_type ?? interaction?.interaction_type ?? "";
 
   return (
     <aside className="detail-panel">
       <div className="detail-header">
-        <div>
-          <span className="eyebrow">{selected.kind}</span>
+          <div>
+          <span className="eyebrow">{selected.kind === "roleTarget" ? "role target" : selected.kind}</span>
           <h2>{title}</h2>
           <p>{subtitle}</p>
         </div>
@@ -1038,9 +1790,22 @@ function DetailPanel({
             <Badge value={`${company.fit_score} fit`} tone="blue" />
           </div>
           <p>{company.notes || "No notes logged."}</p>
+          <DetailGrid
+            items={[
+              { label: "Category", value: company.category },
+              { label: "City / market", value: company.city_focus || "Unassigned" },
+              { label: "Role lanes", value: company.role_lanes || "Unassigned" },
+              { label: "Next action", value: company.next_action || "No next action logged" },
+              { label: "Source", value: company.source_group || "Manual" },
+              { label: "Source note", value: company.source_note || "No source note" }
+            ]}
+          />
           <div className="detail-actions">
             <button className="secondary-button" onClick={() => onEdit({ kind: "company", mode: "edit", record: company })}>
               Edit Company
+            </button>
+            <button className="secondary-button" onClick={() => onCreateTask({ linked_company_id: company.id, linkedCompanyName: company.name, title: `Research ${company.name} hiring path`, task_type: "Research", priority: "Medium", status: "Open" })}>
+              Create Task
             </button>
             <button className="secondary-button" onClick={() => onAddInteraction({ company_id: company.id, companyName: company.name })}>
               Log Interaction
@@ -1048,6 +1813,67 @@ function DetailPanel({
           </div>
           <MiniSection title="Linked Contacts" items={data.contacts.filter((item) => item.company_id === company.id).map((item) => `${item.name} - W${item.warmth_score}`)} />
           <MiniSection title="Applications" items={data.applications.filter((item) => item.company_id === company.id).map((item) => `${item.role_title} - ${item.status}`)} />
+          <MiniSection title="Linked Role Targets" items={data.roleTargets.filter((item) => item.target_company_id === company.id).map((item) => `${item.title} - ${item.status}`)} />
+          <MiniSection title="Open Tasks" items={data.tasks.filter((item) => item.linked_company_id === company.id && item.status === "Open").map((item) => `${item.title} - ${formatDate(item.due_date)}`)} />
+        </>
+      ) : null}
+
+      {roleTarget ? (
+        <>
+          <div className="metric-row">
+            <Badge value={roleTarget.priority} tone={priorityTone(roleTarget.priority)} />
+            <Badge value={roleTarget.status} tone={statusTone(roleTarget.status)} />
+            <Badge value={roleTarget.source_group || "Manual"} tone="blue" />
+          </div>
+          <p>{roleTarget.notes || "No notes logged."}</p>
+          <DetailGrid
+            items={[
+              { label: "Lane / category", value: roleTarget.lane },
+              { label: "Linked company", value: roleTarget.targetCompanyName || "Unassigned" },
+              { label: "Source note", value: roleTarget.source_note || "No source note" },
+              { label: "Updated", value: formatDate(roleTarget.updated_at.slice(0, 10)) }
+            ]}
+          />
+          <div className="detail-actions">
+            <button className="secondary-button" onClick={() => onEdit({ kind: "roleTarget", mode: "edit", record: roleTarget })}>
+              Edit Role Target
+            </button>
+            <button
+              className="secondary-button"
+              onClick={() =>
+                onCreateApplication({
+                  company_id: roleTarget.target_company_id ?? data.companies[0]?.id ?? "",
+                  companyName: roleTarget.targetCompanyName,
+                  role_title: roleTarget.title,
+                  role_lane: roleTarget.lane,
+                  location: "Dallas, TX",
+                  status: "Saved",
+                  probability_score: roleTarget.priority === "A" ? 45 : 30,
+                  notes: `Created from role target: ${roleTarget.title}.`
+                })
+              }
+              disabled={!roleTarget.target_company_id && data.companies.length === 0}
+            >
+              Create Application
+            </button>
+            <button
+              className="secondary-button"
+              onClick={() =>
+                onCreateTask({
+                  title: `Research ${roleTarget.title} path${roleTarget.targetCompanyName ? ` at ${roleTarget.targetCompanyName}` : ""}`,
+                  task_type: "Role Research",
+                  priority: roleTarget.priority === "A" ? "High" : "Medium",
+                  status: "Open",
+                  linked_company_id: roleTarget.target_company_id,
+                  linkedCompanyName: roleTarget.targetCompanyName,
+                  notes: `Created from role target lane: ${roleTarget.lane}.`
+                })
+              }
+            >
+              Create Task
+            </button>
+          </div>
+          <MiniSection title="Applications In This Lane" items={data.applications.filter((item) => item.role_lane === roleTarget.lane || item.role_title === roleTarget.title).map((item) => `${item.role_title} - ${item.companyName} - ${item.status}`)} />
         </>
       ) : null}
 
@@ -1067,6 +1893,7 @@ function DetailPanel({
               Log Interaction
             </button>
           </div>
+          <MiniSection title="Contact Discipline" items={[`Last touch: ${formatDate(contact.last_touch_date)}`, `Next touch: ${formatDate(contact.next_touch_date)}`, `${contact.openTasksCount} open tasks / ${contact.interactionsCount} interactions`]} />
         </>
       ) : null}
 
@@ -1086,6 +1913,7 @@ function DetailPanel({
               Log Interaction
             </button>
           </div>
+          <MiniSection title="Process Context" items={[`Referral: ${application.referralContactName || "No referral logged"}`, `Lane: ${application.role_lane}`, `${application.openTasksCount} open tasks / ${application.interactionsCount} interactions`]} />
         </>
       ) : null}
 
@@ -1130,6 +1958,19 @@ function DetailPanel({
       ) : (
         <EmptyState title="No interaction timeline" detail="Log a call, email, LinkedIn touch, or coffee chat." />
       )}
+
+      {relatedTasks.length > 0 ? (
+        <div className="timeline">
+          <span className="eyebrow">Open Work</span>
+          {relatedTasks.map((item) => (
+            <button className="timeline-item" key={item.id} onClick={() => onEdit({ kind: "task", mode: "edit", record: item })}>
+              <strong>{item.title}</strong>
+              <span>{formatDate(item.due_date)} / {item.priority}</span>
+              <p>{item.notes || item.task_type}</p>
+            </button>
+          ))}
+        </div>
+      ) : null}
     </aside>
   );
 }
@@ -1139,6 +1980,19 @@ function MiniSection({ title, items }: { title: string; items: string[] }) {
     <div className="mini-section">
       <span className="eyebrow">{title}</span>
       {items.length === 0 ? <p>No linked records.</p> : items.map((item) => <p key={item}>{item}</p>)}
+    </div>
+  );
+}
+
+function DetailGrid({ items }: { items: Array<{ label: string; value: string }> }) {
+  return (
+    <div className="detail-field-grid">
+      {items.map((item) => (
+        <div className="detail-field" key={item.label}>
+          <span>{item.label}</span>
+          <strong>{item.value}</strong>
+        </div>
+      ))}
     </div>
   );
 }
@@ -1226,7 +2080,7 @@ function EntityModal({
         <div className="detail-header">
           <div>
             <span className="eyebrow">{modal.mode}</span>
-            <h2>{modal.mode === "create" ? `Add ${modal.kind}` : `Edit ${modal.kind}`}</h2>
+            <h2>{modal.mode === "create" ? `Add ${entityLabels[modal.kind]}` : `Edit ${entityLabels[modal.kind]}`}</h2>
           </div>
           <button className="icon-button" onClick={onClose} aria-label="Close modal">
             X
@@ -1269,6 +2123,27 @@ function renderFormFields(modal: ModalState, data: AppDataSnapshot) {
         <Field label="LinkedIn URL" name="linkedin_url" defaultValue={record?.linkedin_url} />
         <Field label="Fit score" name="fit_score" type="number" defaultValue={record?.fit_score ?? 70} />
         <Field label="Next action" name="next_action" defaultValue={record?.next_action} />
+        <Field label="Source group" name="source_group" defaultValue={record?.source_group} />
+        <Field label="Source note" name="source_note" defaultValue={record?.source_note} />
+        <label className="span-2">
+          <span>Notes</span>
+          <textarea name="notes" defaultValue={record?.notes ?? ""} />
+        </label>
+      </>
+    );
+  }
+
+  if (modal.kind === "roleTarget") {
+    const record = modal.record;
+    return (
+      <>
+        <Field label="Role title" name="title" defaultValue={record?.title} required />
+        <Field label="Lane / category" name="lane" defaultValue={record?.lane ?? "Big National CRE Brokerages / Investment Sales"} required />
+        <SelectField label="Priority" name="priority" value={record?.priority ?? "A"} options={companyPriorities} />
+        <SelectField label="Status" name="status" value={record?.status ?? "Target"} options={roleTargetStatuses} />
+        <EntitySelectField label="Linked company" name="target_company_id" value={record?.target_company_id ?? ""} options={data.companies.map((company) => ({ value: company.id, label: company.name }))} />
+        <Field label="Source group" name="source_group" defaultValue={record?.source_group} />
+        <Field label="Source note" name="source_note" defaultValue={record?.source_note} />
         <label className="span-2">
           <span>Notes</span>
           <textarea name="notes" defaultValue={record?.notes ?? ""} />
@@ -1376,6 +2251,9 @@ function selectedFromSearch(data: AppDataSnapshot | null, query: string): Search
   for (const company of data.companies.filter((item) => includesQuery([item.name, item.category, item.role_lanes], query)).slice(0, 3)) {
     results.push({ kind: "company", id: company.id });
   }
+  for (const roleTarget of data.roleTargets.filter((item) => includesQuery([item.title, item.lane, item.targetCompanyName], query)).slice(0, 3)) {
+    results.push({ kind: "roleTarget", id: roleTarget.id });
+  }
   for (const contact of data.contacts.filter((item) => includesQuery([item.name, item.companyName, item.title], query)).slice(0, 3)) {
     results.push({ kind: "contact", id: contact.id });
   }
@@ -1443,6 +2321,9 @@ export default function App() {
       if (current.kind === "company") {
         current.mode === "create" ? await postgrad.companies.create(payload) : await postgrad.companies.update(requireRecord(current).id, payload);
       }
+      if (current.kind === "roleTarget") {
+        current.mode === "create" ? await postgrad.roleTargets.create(payload) : await postgrad.roleTargets.update(requireRecord(current).id, payload);
+      }
       if (current.kind === "contact") {
         current.mode === "create" ? await postgrad.contacts.create(payload) : await postgrad.contacts.update(requireRecord(current).id, payload);
       }
@@ -1465,6 +2346,7 @@ export default function App() {
     const postgrad = getPostgradApi();
     await mutate("Record deleted.", async () => {
       if (current.kind === "company") await postgrad.companies.delete(record.id);
+      if (current.kind === "roleTarget") await postgrad.roleTargets.delete(record.id);
       if (current.kind === "contact") await postgrad.contacts.delete(record.id);
       if (current.kind === "application") await postgrad.applications.delete(record.id);
       if (current.kind === "task") await postgrad.tasks.delete(record.id);
@@ -1479,6 +2361,16 @@ export default function App() {
       getPostgradApi().tasks.update(task.id, {
         ...task,
         status: "Done"
+      })
+    );
+  }
+
+  async function snoozeTask(task: Task) {
+    await mutate("Task snoozed for 3 days.", () =>
+      getPostgradApi().tasks.update(task.id, {
+        ...task,
+        status: "Snoozed",
+        due_date: dateOffset(3)
       })
     );
   }
@@ -1511,6 +2403,59 @@ export default function App() {
     });
   }
 
+  function openApplication(seed?: Partial<Application>) {
+    setModal({
+      kind: "application",
+      mode: "create",
+      record: seed
+        ? {
+            id: "",
+            company_id: seed.company_id ?? data?.companies[0]?.id ?? "",
+            companyName: seed.companyName ?? "",
+            role_title: seed.role_title ?? "",
+            location: seed.location ?? "Dallas, TX",
+            role_lane: seed.role_lane ?? "Industrial Investment Sales",
+            application_url: "",
+            status: seed.status ?? "Saved",
+            date_applied: null,
+            next_follow_up_date: null,
+            referral_contact_id: null,
+            referralContactName: "",
+            probability_score: seed.probability_score ?? 30,
+            notes: seed.notes ?? "",
+            openTasksCount: 0,
+            interactionsCount: 0
+          }
+        : undefined
+    });
+  }
+
+  function openTask(seed?: Partial<Task>) {
+    setModal({
+      kind: "task",
+      mode: "create",
+      record: seed
+        ? {
+            id: "",
+            title: seed.title ?? "",
+            task_type: seed.task_type ?? "General",
+            due_date: seed.due_date ?? null,
+            priority: seed.priority ?? "Medium",
+            status: seed.status ?? "Open",
+            linked_company_id: seed.linked_company_id ?? null,
+            linked_contact_id: seed.linked_contact_id ?? null,
+            linked_application_id: seed.linked_application_id ?? null,
+            linkedCompanyName: seed.linkedCompanyName ?? "",
+            linkedContactName: seed.linkedContactName ?? "",
+            linkedApplicationTitle: seed.linkedApplicationTitle ?? "",
+            completed_at: null,
+            source: "manual",
+            notes: seed.notes ?? ""
+          }
+        : undefined
+    });
+  }
+
   const searchResults = useMemo(() => selectedFromSearch(data, globalQuery), [data, globalQuery]);
 
   function renderPage() {
@@ -1533,6 +2478,9 @@ export default function App() {
     if (activePage === "companies") {
       return <CompanyBank companies={data.companies} onCreate={() => setModal({ kind: "company", mode: "create" })} onEdit={(record) => setModal({ kind: "company", mode: "edit", record })} onSelect={(id) => setSelected({ kind: "company", id })} />;
     }
+    if (activePage === "roleTargets") {
+      return <RoleTargetsPage roleTargets={data.roleTargets} onCreate={() => setModal({ kind: "roleTarget", mode: "create" })} onEdit={(record) => setModal({ kind: "roleTarget", mode: "edit", record })} onSelect={(id) => setSelected({ kind: "roleTarget", id })} />;
+    }
     if (activePage === "applications") {
       return <ApplicationsPage applications={data.applications} onCreate={() => setModal({ kind: "application", mode: "create" })} onEdit={(record) => setModal({ kind: "application", mode: "edit", record })} onSelect={(id) => setSelected({ kind: "application", id })} />;
     }
@@ -1540,7 +2488,7 @@ export default function App() {
       return <ContactsPage contacts={data.contacts} onCreate={() => setModal({ kind: "contact", mode: "create" })} onEdit={(record) => setModal({ kind: "contact", mode: "edit", record })} onSelect={(id) => setSelected({ kind: "contact", id })} />;
     }
     if (activePage === "followups") {
-      return <FollowUpsPage tasks={data.tasks} onCreate={() => setModal({ kind: "task", mode: "create" })} onEdit={(record) => setModal({ kind: "task", mode: "edit", record })} onComplete={completeTask} />;
+      return <FollowUpsPage tasks={data.tasks} onCreate={() => setModal({ kind: "task", mode: "create" })} onEdit={(record) => setModal({ kind: "task", mode: "edit", record })} onComplete={completeTask} onSnooze={snoozeTask} />;
     }
     if (activePage === "resume") return <ResumeBankPage data={data} />;
     if (activePage === "weekly") return <WeeklyPlanPage data={data} />;
@@ -1551,6 +2499,7 @@ export default function App() {
   function labelForSelection(item: SearchSelection) {
     if (!data) return "";
     if (item.kind === "company") return companyById(data, item.id)?.name ?? "";
+    if (item.kind === "roleTarget") return roleTargetById(data, item.id)?.title ?? "";
     if (item.kind === "contact") return contactById(data, item.id)?.name ?? "";
     if (item.kind === "application") return applicationById(data, item.id)?.role_title ?? "";
     return "";
@@ -1577,7 +2526,7 @@ export default function App() {
         <div className="sidebar-footer">
           <span>Local SQLite</span>
           <strong>{health?.companyCount ?? 0} companies</strong>
-          <small>{health?.contactCount ?? 0} contacts / {health?.applicationCount ?? 0} apps</small>
+          <small>{health?.roleTargetCount ?? 0} roles / {health?.contactCount ?? 0} contacts / {health?.applicationCount ?? 0} apps</small>
         </div>
       </aside>
 
@@ -1623,6 +2572,8 @@ export default function App() {
               onClose={() => setSelected(null)}
               onEdit={setModal}
               onAddInteraction={openInteraction}
+              onCreateApplication={openApplication}
+              onCreateTask={openTask}
             />
           ) : null}
         </div>

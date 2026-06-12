@@ -24,6 +24,15 @@ export function getDueTone(dueDate: string | null, todayIso: string): DueTone {
   return "upcoming";
 }
 
+export function isDueOnOrBefore(dueDate: string | null, todayIso: string) {
+  const tone = getDueTone(dueDate, todayIso);
+  return tone === "overdue" || tone === "today";
+}
+
+export function isOpenPipelineStatus(status: string) {
+  return !["Offer", "Rejected", "Paused"].includes(status);
+}
+
 export function priorityRank(priority: string) {
   switch (priority) {
     case "Critical":

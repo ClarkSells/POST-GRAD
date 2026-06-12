@@ -7,6 +7,7 @@ import type {
   EntityPayload,
   HealthCheck,
   Interaction,
+  RoleTarget,
   SettingsSnapshot,
   Task
 } from "./types";
@@ -27,6 +28,12 @@ declare global {
         list: () => Promise<Company[]>;
         create: (payload: EntityPayload) => Promise<Company>;
         update: (id: string, payload: EntityPayload) => Promise<Company>;
+        delete: (id: string) => Promise<{ ok: true }>;
+      };
+      roleTargets: {
+        list: () => Promise<RoleTarget[]>;
+        create: (payload: EntityPayload) => Promise<RoleTarget>;
+        update: (id: string, payload: EntityPayload) => Promise<RoleTarget>;
         delete: (id: string) => Promise<{ ok: true }>;
       };
       contacts: {

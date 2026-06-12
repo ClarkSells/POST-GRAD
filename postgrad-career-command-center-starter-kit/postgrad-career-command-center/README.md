@@ -23,8 +23,10 @@ Phase 1 built the local desktop scaffold. Phase 2+ now turns the scaffold into a
 - Safe Electron preload API
 - Local SQLite persistence through `sql.js`
 - Curated CRE seed data
+- One-time canvas-derived demo target universe baked into seed data; no runtime canvas import feature
 - Mission Control dashboard calculated from local companies, contacts, applications, tasks, and relationship gaps
 - Company Bank with search, filters, create/edit/delete, linked coverage counts, and detail panel
+- Role Targets with editable target lanes, linked companies, quick application/task creation, and dense filters
 - Contacts, Applications, Follow-Ups, Resume Bank, Weekly Plan, Exports, and Settings upgraded from placeholders into functional local views
 - CRUD flows for companies, contacts, applications, tasks, and interactions through the preload/IPC boundary
 - Relationship linking between companies, contacts, applications, tasks, and interactions
@@ -95,13 +97,14 @@ postgrad-career-command-center/
 
 1. Mission Control
 2. Company Bank
-3. Application Pipeline
-4. Networking CRM
-5. Follow-Up Command Center
-6. Resume & Interview Bank
-7. Weekly Game Plan
-8. Obsidian Export
-9. Settings
+3. Role Targets
+4. Application Pipeline
+5. Networking CRM
+6. Follow-Up Command Center
+7. Resume & Interview Bank
+8. Weekly Game Plan
+9. Obsidian Export
+10. Settings
 
 ## Current tech stack
 
